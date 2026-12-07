@@ -210,7 +210,8 @@ export async function run({ dir, ref, env = process.env, git = createGit(dir), a
     git("checkout", "--quiet", "-B", branch, head);
     const applied = applyVersion(dir, plan);
     if (applied.written) {
-      git("add", "--", applied.file);
+      // Com hook de versão (monorepo), o commit leva todos os arquivos rastreados que ele sincronizou.
+      if (applied.synced) git("add", "--update"); else git("add", "--", applied.file);
       git(...BOT, "commit", "--quiet", "-m", `chore(release): ${version}`);
       act("versao-gravada", { file: applied.file, from: applied.from, to: applied.to });
     }
@@ -245,7 +246,7 @@ export async function run({ dir, ref, env = process.env, git = createGit(dir), a
         const file = findVersionFile(dir);
         if (file && file.version !== plan.version) {
           const applied = applyVersion(dir, plan);
-          git("add", "--", applied.file);
+          if (applied.synced) git("add", "--update"); else git("add", "--", applied.file);
           git(...BOT, "commit", "--quiet", "-m", title);
           git("push", "--quiet", "origin", `HEAD:refs/heads/${ref}`);
           act("versao-gravada", { file: applied.file, from: applied.from, to: applied.to });
