@@ -65,10 +65,10 @@ export function loadConfig(dir) {
 
 /** Commits (mais novo primeiro) de um intervalo, já interpretados. */
 function commitsIn(git, range) {
-  const raw = git.try("log", "--format=%H%x1f%B%x1e", range) ?? "";
+  const raw = git.try("log", "--format=%H%x1f%P%x1f%B%x1e", range) ?? "";
   return raw.split("\x1e").map((c) => c.trim()).filter(Boolean).map((c) => {
-    const [sha, ...body] = c.split("\x1f");
-    return { sha, ...parseCommit(body.join("\x1f")) };
+    const [sha, parents, ...body] = c.split("\x1f");
+    return { sha, ...parseCommit(body.join("\x1f"), { parents: parents.split(" ").length }) };
   });
 }
 
@@ -210,7 +210,8 @@ export async function run({ dir, ref, env = process.env, git = createGit(dir), a
     git("checkout", "--quiet", "-B", branch, head);
     const applied = applyVersion(dir, plan);
     if (applied.written) {
-      git("add", "--", applied.file);
+      // Com hook de versão (monorepo), o commit leva todos os arquivos rastreados que ele sincronizou.
+      if (applied.synced) git("add", "--update"); else git("add", "--", applied.file);
       git(...BOT, "commit", "--quiet", "-m", `chore(release): ${version}`);
       act("versao-gravada", { file: applied.file, from: applied.from, to: applied.to });
     }
@@ -245,7 +246,7 @@ export async function run({ dir, ref, env = process.env, git = createGit(dir), a
         const file = findVersionFile(dir);
         if (file && file.version !== plan.version) {
           const applied = applyVersion(dir, plan);
-          git("add", "--", applied.file);
+          if (applied.synced) git("add", "--update"); else git("add", "--", applied.file);
           git(...BOT, "commit", "--quiet", "-m", title);
           git("push", "--quiet", "origin", `HEAD:refs/heads/${ref}`);
           act("versao-gravada", { file: applied.file, from: applied.from, to: applied.to });
