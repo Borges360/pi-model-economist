@@ -65,10 +65,10 @@ export function loadConfig(dir) {
 
 /** Commits (mais novo primeiro) de um intervalo, já interpretados. */
 function commitsIn(git, range) {
-  const raw = git.try("log", "--format=%H%x1f%B%x1e", range) ?? "";
+  const raw = git.try("log", "--format=%H%x1f%P%x1f%B%x1e", range) ?? "";
   return raw.split("\x1e").map((c) => c.trim()).filter(Boolean).map((c) => {
-    const [sha, ...body] = c.split("\x1f");
-    return { sha, ...parseCommit(body.join("\x1f")) };
+    const [sha, parents, ...body] = c.split("\x1f");
+    return { sha, ...parseCommit(body.join("\x1f"), { parents: parents.split(" ").length }) };
   });
 }
 

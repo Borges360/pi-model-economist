@@ -8,7 +8,8 @@ import { execFileSync, execSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const TYPES = new Set(["feat", "fix", "perf", "refactor", "docs", "test", "build", "ci", "chore", "style", "revert"]);
+// Mesmos tipos aceitos pelo gitflow-policy (templates/workflows/gitflow.yml): o que passa no PR não pode travar a versão.
+const TYPES = new Set(["feat", "fix", "perf", "refactor", "docs", "test", "build", "ci", "chore", "style", "revert", "release"]);
 const HEADER = /^(?<type>[a-z]+)(?:\((?<scope>[^()\r\n]+)\))?(?<bang>!)?: (?<subject>\S.*)$/;
 const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/;
 const RANK = { none: 0, patch: 1, minor: 2, major: 3 };
@@ -21,13 +22,21 @@ export function releaseCommitVersion(header) {
   return m ? m[1] : null;
 }
 
-/** Interpreta uma mensagem de commit; merges automáticos do host não contam como mudança. */
-export function parseCommit(message) {
+/**
+ * Interpreta uma mensagem de commit. Merge não conta como mudança (os commits integrados já contam):
+ * é reconhecido pelos pais (`parents` > 1), qualquer que seja o texto, ou pela mensagem padrão do host.
+ * `Revert "..."` (git revert) vale como `revert:`.
+ */
+export function parseCommit(message, { parents = 1 } = {}) {
   const text = String(message).replace(/\r\n/g, "\n").trim();
   const header = text.split("\n")[0];
   if (/^Merge (pull request|branch|remote-tracking branch|PR) /.test(header) || /^Merge PR #\d+/.test(header)) return { merge: true, valid: true, bump: "none" };
   const m = HEADER.exec(header);
-  if (!m || !TYPES.has(m.groups.type)) return { valid: false, header };
+  if (!m || !TYPES.has(m.groups.type)) {
+    if (parents > 1) return { merge: true, valid: true, bump: "none" };
+    if (/^Revert ".+"$/.test(header)) return { valid: true, type: "revert", scope: null, breaking: false, bump: "none", header };
+    return { valid: false, header };
+  }
   const breaking = Boolean(m.groups.bang) || /^BREAKING[ -]CHANGE: /m.test(text);
   const bump = breaking ? "major" : m.groups.type === "feat" ? "minor" : ["fix", "perf"].includes(m.groups.type) ? "patch" : "none";
   return { valid: true, type: m.groups.type, scope: m.groups.scope ?? null, breaking, bump, header };
@@ -124,8 +133,8 @@ export function planVersion(dir, { ref = "HEAD", since = null, baseline = null }
   const tag = lastVersionTag(dir, ref);
   const base = since ?? tag ?? baseline;
   const range = base ? `${base}..${sha}` : sha;
-  const raw = git(dir, "log", "--format=%H%x1f%B%x1e", range);
-  const all = raw.split("\x1e").map((c) => c.trim()).filter(Boolean).map((c) => { const [h, ...b] = c.split("\x1f"); return { sha: h, ...parseCommit(b.join("\x1f")) }; });
+  const raw = git(dir, "log", "--format=%H%x1f%P%x1f%B%x1e", range);
+  const all = raw.split("\x1e").map((c) => c.trim()).filter(Boolean).map((c) => { const [h, p, ...b] = c.split("\x1f"); return { sha: h, ...parseCommit(b.join("\x1f"), { parents: p.split(" ").length }) }; });
   // Commit de release sem tag (versão já gravada) também é base: evita contar duas vezes.
   const releaseAt = all.findIndex((c) => releaseCommitVersion(c.header) !== null);
   const commits = releaseAt >= 0 ? all.slice(0, releaseAt) : all;
