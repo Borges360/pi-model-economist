@@ -2,7 +2,7 @@
 
 Routes each eligible Pi request to a model-and-effort pair that meets your capability, risk, quality, cost and latency limits.
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) [![Validate](https://github.com/Borges360/pi-model-economist/actions/workflows/test.yml/badge.svg)](https://github.com/Borges360/pi-model-economist/actions/workflows/test.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **English** · [Português (Brasil)](#português-brasil)
 
