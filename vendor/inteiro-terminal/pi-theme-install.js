@@ -1,4 +1,4 @@
-// Vendored from @inteiro/terminal 2.0.0-rc.1 (packages/terminal/src/pi-theme-install.ts). Do not edit; see VENDOR.json.
+// Vendored from @inteiro/terminal 2.0.1 (packages/terminal/src/pi-theme-install.ts). Do not edit; see VENDOR.json.
 /**
  * Makes the INTEIRO Pi themes available without a separate install step. An extension calls
  * `registerInteiroPiThemes(pi)` in its factory:

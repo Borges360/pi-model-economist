@@ -1,4 +1,4 @@
-// Vendored from @inteiro/terminal 2.0.0-rc.1 (packages/terminal/src/controller.ts). Do not edit; see VENDOR.json.
+// Vendored from @inteiro/terminal 2.0.1 (packages/terminal/src/controller.ts). Do not edit; see VENDOR.json.
 import { SettingsSession } from "./settings.js";
 import { Navigation } from "./navigation.js";
 import { Operation } from "./operation.js";
