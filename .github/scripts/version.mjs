@@ -4,11 +4,12 @@
 // grava o arquivo de versão nativo da stack e é idempotente por SHA: um commit que já
 // tem tag de versão não recebe outra. Mensagem inválida bloqueia (não adivinha versão).
 // Não cria tag, não faz push e não publica: esses efeitos exigem pedido explícito.
-import { execFileSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const TYPES = new Set(["feat", "fix", "perf", "refactor", "docs", "test", "build", "ci", "chore", "style", "revert"]);
+// Mesmos tipos aceitos pelo gitflow-policy (templates/workflows/gitflow.yml): o que passa no PR não pode travar a versão.
+const TYPES = new Set(["feat", "fix", "perf", "refactor", "docs", "test", "build", "ci", "chore", "style", "revert", "release"]);
 const HEADER = /^(?<type>[a-z]+)(?:\((?<scope>[^()\r\n]+)\))?(?<bang>!)?: (?<subject>\S.*)$/;
 const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/;
 const RANK = { none: 0, patch: 1, minor: 2, major: 3 };
@@ -21,13 +22,21 @@ export function releaseCommitVersion(header) {
   return m ? m[1] : null;
 }
 
-/** Interpreta uma mensagem de commit; merges automáticos do host não contam como mudança. */
-export function parseCommit(message) {
+/**
+ * Interpreta uma mensagem de commit. Merge não conta como mudança (os commits integrados já contam):
+ * é reconhecido pelos pais (`parents` > 1), qualquer que seja o texto, ou pela mensagem padrão do host.
+ * `Revert "..."` (git revert) vale como `revert:`.
+ */
+export function parseCommit(message, { parents = 1 } = {}) {
   const text = String(message).replace(/\r\n/g, "\n").trim();
   const header = text.split("\n")[0];
   if (/^Merge (pull request|branch|remote-tracking branch|PR) /.test(header) || /^Merge PR #\d+/.test(header)) return { merge: true, valid: true, bump: "none" };
   const m = HEADER.exec(header);
-  if (!m || !TYPES.has(m.groups.type)) return { valid: false, header };
+  if (!m || !TYPES.has(m.groups.type)) {
+    if (parents > 1) return { merge: true, valid: true, bump: "none" };
+    if (/^Revert ".+"$/.test(header)) return { valid: true, type: "revert", scope: null, breaking: false, bump: "none", header };
+    return { valid: false, header };
+  }
   const breaking = Boolean(m.groups.bang) || /^BREAKING[ -]CHANGE: /m.test(text);
   const bump = breaking ? "major" : m.groups.type === "feat" ? "minor" : ["fix", "perf"].includes(m.groups.type) ? "patch" : "none";
   return { valid: true, type: m.groups.type, scope: m.groups.scope ?? null, breaking, bump, header };
@@ -79,13 +88,18 @@ function pomVersion(text) {
   return null;
 }
 
-/** Localiza o arquivo de versão do projeto; ausência é lacuna explícita, não palpite. */
+/**
+ * Localiza o arquivo de versão do projeto; ausência é lacuna explícita, não palpite.
+ * Arquivo de maior prioridade que declara versão fora de x.y.z (ex.: 2.0.0-rc.1) é erro:
+ * não cai para o próximo arquivo, para não criar uma segunda fonte de versão.
+ */
 export function findVersionFile(dir) {
   for (const spec of VERSION_FILES) {
     const path = join(dir, spec.file);
     if (!existsSync(path)) continue;
     let value; try { value = spec.read(readFileSync(path, "utf8")); } catch { continue; }
     if (typeof value === "string" && SEMVER.test(value)) return { file: spec.file, version: value, spec };
+    if (typeof value === "string" && value.trim()) return { file: spec.file, version: value, spec, invalid: true };
   }
   const csproj = readdirSync(dir).find((f) => f.endsWith(".csproj"));
   if (csproj) {
@@ -114,12 +128,13 @@ export function planVersion(dir, { ref = "HEAD", since = null, baseline = null }
   if (tagsAtSha.length) return { ok: true, sha, status: "already-versioned", version: tagsAtSha.sort().at(-1).slice(1), commits: 0 };
   const file = findVersionFile(dir);
   if (!file) return { ok: false, sha, status: "no-version-file", reason: "sem arquivo de versão nativo (package.json/composer.json/release.json/.csproj/VERSION)" };
+  if (file.invalid) return { ok: false, sha, status: "invalid-version", file: file.file, reason: `${file.file} declara versão ${file.version} fora de x.y.z; a versão automática não usa pré-release nem outro arquivo como fonte` };
   // Ordem: --since explícito > última tag de versão > linha de base do inventário (commits anteriores à automação).
   const tag = lastVersionTag(dir, ref);
   const base = since ?? tag ?? baseline;
   const range = base ? `${base}..${sha}` : sha;
-  const raw = git(dir, "log", "--format=%H%x1f%B%x1e", range);
-  const all = raw.split("\x1e").map((c) => c.trim()).filter(Boolean).map((c) => { const [h, ...b] = c.split("\x1f"); return { sha: h, ...parseCommit(b.join("\x1f")) }; });
+  const raw = git(dir, "log", "--format=%H%x1f%P%x1f%B%x1e", range);
+  const all = raw.split("\x1e").map((c) => c.trim()).filter(Boolean).map((c) => { const [h, p, ...b] = c.split("\x1f"); return { sha: h, ...parseCommit(b.join("\x1f"), { parents: p.split(" ").length }) }; });
   // Commit de release sem tag (versão já gravada) também é base: evita contar duas vezes.
   const releaseAt = all.findIndex((c) => releaseCommitVersion(c.header) !== null);
   const commits = releaseAt >= 0 ? all.slice(0, releaseAt) : all;
@@ -130,12 +145,27 @@ export function planVersion(dir, { ref = "HEAD", since = null, baseline = null }
   return { ok: true, sha, status: bump === "none" ? "no-release" : "release", base: releaseAt >= 0 ? all[releaseAt].sha : base, current, bump, version: bumpVersion(current, bump), file: file.file, commits: commits.length };
 }
 
-/** Grava a versão planejada no arquivo nativo (sem tag nem push). Idempotente. */
+/**
+ * Hook de sincronização do produto: com package.json como arquivo de versão e um script
+ * `version` declarado, roda `npm run version` (mesmo contrato do npm version: depois de
+ * gravar a versão, antes do commit). Monorepos propagam a versão aos pacotes por ele.
+ */
+export function runVersionHook(dir, file) {
+  if (file !== "package.json") return false;
+  const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+  if (typeof pkg.scripts?.version !== "string") return false;
+  // Comando fixo, sem argumentos variáveis: o shell só resolve npm/npm.cmd.
+  execSync("npm run --silent version", { cwd: dir, stdio: ["ignore", "inherit", "inherit"] });
+  return true;
+}
+
+/** Grava a versão planejada no arquivo nativo (sem tag nem push) e roda o hook. Idempotente. */
 export function applyVersion(dir, plan) {
   if (!plan.ok || plan.status !== "release") return { written: false, reason: plan.status };
   const file = findVersionFile(dir);
   if (file.version === plan.version) return { written: false, reason: "arquivo já na versão planejada" };
   const path = join(dir, file.file);
   writeFileSync(path, file.spec.write(readFileSync(path, "utf8"), plan.version), "utf8");
-  return { written: true, file: file.file, from: file.version, to: plan.version };
+  const synced = runVersionHook(dir, file.file);
+  return { written: true, file: file.file, from: file.version, to: plan.version, synced };
 }

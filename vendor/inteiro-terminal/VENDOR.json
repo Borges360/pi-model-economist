@@ -1,0 +1,123 @@
+{
+  "schemaVersion": 1,
+  "package": "@inteiro/terminal",
+  "version": "2.0.1",
+  "contract": "1.0.0",
+  "format": "js",
+  "entry": "pi.js",
+  "source": {
+    "repository": "https://github.com/Borges360/ids.git",
+    "path": "packages/terminal/src",
+    "commit": "4cf188c7c129f8cb1ea509f5a0ea0735de81d2db",
+    "packageCommit": "0cade1726312f43fcd44ddd8b3cce743c40bee6e",
+    "date": "2026-12-23T21:22:04.000Z",
+    "dirty": false
+  },
+  "externals": [
+    "@earendil-works/pi-tui"
+  ],
+  "peerDependencies": {
+    "@earendil-works/pi-tui": "^1.5.2"
+  },
+  "hash": "sha256 of UTF-8 text with CRLF normalized to LF",
+  "transpiler": "typescript 5.9.3",
+  "target": "ES2022 ESM (Node 20+), relative imports rewritten to .js",
+  "files": [
+    {
+      "path": "components.js",
+      "upstream": "packages/terminal/src/components.ts",
+      "upstreamSha256": "250917af37dded3e14339139aa22c5c9dfa54927ff45a0be510ea6b406d9c3f5",
+      "sha256": "b220ac24b94ca6a1cf72b1bf81b6b54af2bbfa36b6b4d7024f9f8696956e5cff"
+    },
+    {
+      "path": "contracts.js",
+      "upstream": "packages/terminal/src/contracts.ts",
+      "upstreamSha256": "d4f1a3769fcda5c716b70efcecb05ab81c0f5f132d11fd6e66a46daa1a536689",
+      "sha256": "0b69bb3bd380ba835098b83ba145e6ce05210a99697222d4b15a8aecda3877fb"
+    },
+    {
+      "path": "controller.js",
+      "upstream": "packages/terminal/src/controller.ts",
+      "upstreamSha256": "c2677cbd1239f9b141e0859e53e1cabfff3c0cf32258489bfa8eb73dc50f8f4b",
+      "sha256": "79cc9c21e4e8278de00509c0cddfe70f37b8825d9cbd8f612122498398cfb92c"
+    },
+    {
+      "path": "errors.js",
+      "upstream": "packages/terminal/src/errors.ts",
+      "upstreamSha256": "5290b8d79349adfce11704012a6a90e2a2d63d2a7cace5799e3bc078d7d286b1",
+      "sha256": "05d359f278907384a751905bbb4d639b8deb372445ec3c750edb87bc9b0a210a"
+    },
+    {
+      "path": "i18n.js",
+      "upstream": "packages/terminal/src/i18n.ts",
+      "upstreamSha256": "0fd5287b22aeaa49782a77bbf4432adf226fc132c9325a2e11a4e124f41a89f4",
+      "sha256": "0d249263dda0da732a5dcb6f67a90fccc5c700ebd6a6554f2a2658dd23237b80"
+    },
+    {
+      "path": "keyboard.js",
+      "upstream": "packages/terminal/src/keyboard.ts",
+      "upstreamSha256": "b4e2f655ba44b0c12d045652a0b1283ed30cfaeb5b8c4161b746df924aadd283",
+      "sha256": "7e14e84c703db927f407172ffc956aff029ce01a17823ebcd5deb929d263790b"
+    },
+    {
+      "path": "navigation.js",
+      "upstream": "packages/terminal/src/navigation.ts",
+      "upstreamSha256": "ad423e953e3d5162bd4c20de8cbeb454eea2d6bf940740f484b83748eb8172fa",
+      "sha256": "be80195ea4637ec3a249ecd73921d2e6389259f7ba4b6b5abe568ce89ffc08ca"
+    },
+    {
+      "path": "operation.js",
+      "upstream": "packages/terminal/src/operation.ts",
+      "upstreamSha256": "c1f4312dae0af6551f8744c2b3898f371979a646d27493cb9172491ce167eaf7",
+      "sha256": "32e25dba38daf73807aa9e4d2c7b30f9e3bd505d39280ed06a5719b96ea6db9a"
+    },
+    {
+      "path": "pi-theme-install.js",
+      "upstream": "packages/terminal/src/pi-theme-install.ts",
+      "upstreamSha256": "5c5288e6c69d734316e3ea6f012642ca13fe5c4ad940f2372b0c7b8240b896c8",
+      "sha256": "8796db5fa3ee4db66d2dbbdd709f85d98cd109d2df8f539ee74f181b3ff1fe4a"
+    },
+    {
+      "path": "pi-themes.js",
+      "upstream": "packages/terminal/src/pi-themes.ts",
+      "upstreamSha256": "0b2fcd8f2e4b982383a3541f668a398712c4643da95d1383e868f0aa8e5f439f",
+      "sha256": "91bff235743e1e6fe086a31ef3ca4409be0f87e7a5eba608ce6f53ba8abaaf54"
+    },
+    {
+      "path": "pi.js",
+      "upstream": "packages/terminal/src/pi.ts",
+      "upstreamSha256": "5625e5a54c0529e58c9b47b5ede58115b6461a69b612a1f6c8ebcdc600224ecd",
+      "sha256": "4d1b44c0d2d106e2d5815d2e6b8e0f9f7b6488bb4154167c539e4acdf8590947"
+    },
+    {
+      "path": "settings.js",
+      "upstream": "packages/terminal/src/settings.ts",
+      "upstreamSha256": "904e5971d3001e7ee057b3ea5825d223e84c72942b0c1194e573e9209236fbf8",
+      "sha256": "ddfb49e156154eb502f8b1380b83b5e39b79221a76308ef90b01955a6f49f36c"
+    },
+    {
+      "path": "text.js",
+      "upstream": "packages/terminal/src/text.ts",
+      "upstreamSha256": "2d5270f93a82241b4c3c8e353d8abcdf8d5ab28e2d7a1cf0cf59006ab37b3573",
+      "sha256": "09160867f7dd4cf695b27bbdfae43254b339e8cd58a40df355390013c38db638"
+    },
+    {
+      "path": "workspace.js",
+      "upstream": "packages/terminal/src/workspace.ts",
+      "upstreamSha256": "6d5e48cc03cae7603b55cbd867747002000988c2fdb949a0d338937b877ce5d5",
+      "sha256": "ce38160e7295d5e3cba7f3ee27dfa64a0e75bad1e47ce0cff4c25288169d6dbe"
+    }
+  ],
+  "license": {
+    "path": "LICENSE",
+    "upstream": "LICENSE",
+    "sha256": "64a1a05ea1ab22322c91208569361752ba3bc5a7896b2d0d16f811269d5ca6bb"
+  },
+  "verifier": {
+    "path": "verify-vendor.mjs",
+    "sha256": "0580a2e484cef3f3d79af4a21d8556b7a6d065c78e697346acd02af1f67cfcfb"
+  },
+  "patches": [],
+  "verify": "node verify-vendor.mjs",
+  "update": "node scripts/vendor-terminal.mjs --out <dir> --format js  (in the IDS repository)"
+}
