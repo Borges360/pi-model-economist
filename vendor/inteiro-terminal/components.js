@@ -1,4 +1,4 @@
-// Vendored from @inteiro/terminal 2.0.0-rc.1 (packages/terminal/src/components.ts). Do not edit; see VENDOR.json.
+// Vendored from @inteiro/terminal 2.0.1 (packages/terminal/src/components.ts). Do not edit; see VENDOR.json.
 import { keyHints } from "./keyboard.js";
 import { resolveMessages } from "./i18n.js";
 import { cellWidth, pad, safeText, truncate, wrap } from "./text.js";
