@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Mudanças técnicas
+- A automação do GitHub ficou só com a abertura de pedidos de integração e o versionamento; segredos continuam verificados no Actions, por o repositório ser público.
+
+## 2.1.0 — 2026-12-24
+
 ### Themes
 
 - On load, the extension copies the terminal adapter's color themes to `<agent-dir>/themes/` and lists them in the running session, so they appear in `/settings` without a separate install. It never selects a theme or overwrites an edited one; `PI_DESIGN_THEMES=off` skips the copy.
@@ -26,6 +31,15 @@
 - An untrusted project shows the language row as locked; global locks show as `[locked: global policy]` on their rows instead of hiding them.
 - Enabling routing with an empty pool states in the panel which models Ctrl+S will add; the separate confirmation dialog inside the save is gone.
 - Tests drive the real panel by key bytes with the pi-tui 1.6.0 keybindings (new devDependency `@earendil-works/pi-tui@1.6.0`); `npm run test:host` loads an isolated copy without `node_modules/pi-tui` through the installed Pi loader and renders every screen at 40/80/120 columns.
+
+### Mudanças técnicas
+- O GitHub Actions passou a rodar só verificações curtas; testes e build ficam no Jenkins.
+- Merges com texto livre e reversões não travam mais o versionamento automático.
+
+## 2.0.1 — 2026-11-27
+
+### Mudanças técnicas
+- Abertura automática de pedidos de integração e versionamento por Conventional Commits; sem mudança no uso da extensão.
 
 ## 2.0.0 — 2026-11-18
 
