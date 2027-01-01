@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.2.0 — 2027-01-01
+
 ### Mudanças de negócio
 - A escolha do modelo passa a considerar só o que a pessoa escreveu. Textos trazidos por outras extensões, saídas de comandos e resumos da conversa não tornam mais um pedido simples em tarefa crítica.
 - O modelo permanece o mesmo durante um pedido. Entre pedidos, só muda por trabalho mais difícil, ganho claro ou modelo indisponível.
