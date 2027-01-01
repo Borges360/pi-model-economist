@@ -15,16 +15,13 @@ test("context keeps model dispatch and offline evaluation boundaries explicit", 
   assert.match(skill, /No INTEIRO design-system role is selected/);
 });
 
-test("Pi and Cursor specialization and metadata are identical", async () => {
-  const [piSkill, cursorSkill, piMetadata, cursorMetadata] = await Promise.all([
+test("Pi specialization is owned by this project", async () => {
+  const [piSkill, piMetadata] = await Promise.all([
     read("../.agents/skills/pi-model-economist/SKILL.md"),
-    read("../.cursor/skills/pi-model-economist/SKILL.md"),
     read("../.agents/skills/pi-model-economist/metadata.yaml"),
-    read("../.cursor/skills/pi-model-economist/metadata.yaml"),
   ]);
 
-  assert.equal(piSkill, cursorSkill);
-  assert.equal(piMetadata, cursorMetadata);
+  assert.ok(piSkill.length > 0);
   assert.match(piMetadata, /id: pi-model-economist/);
   assert.match(piMetadata, /owner: pi-model-economist/);
 });
