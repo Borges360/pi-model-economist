@@ -74,12 +74,15 @@ export function decideEffort(assessment, thinking, selected) {
 export function supportedLevels(model) {
   if (!model || model.reasoning !== true) return ['off'];
   const map = model.thinkingLevelMap ?? {};
-  return levels.filter((l) => l === 'off' || map[l] !== null);
+  // `off: null` is published by models that always reason: Pi would run `low` instead,
+  // so offering `off` there priced and logged an effort that never happened.
+  const supported = levels.filter((l) => map[l] !== null);
+  return supported.length ? supported : ['off'];
 }
-/** Downgrade to the strongest level a model supports, never upgrade. */
+/** Downgrade to the strongest level a model supports; below its minimum, use the minimum. */
 export function clampLevel(level, model) {
   const supported = supportedLevels(model);
-  let best = 'off';
+  let best = supported[0];
   for (const candidate of supported) {
     if (levelRank(candidate) <= levelRank(level) && levelRank(candidate) > levelRank(best)) {
       best = candidate;
@@ -363,9 +366,11 @@ export const defaults = {
     objectives: {
       latencyValueUsdPerSecond: 0.01,
       successValueUsd: 1,
+      /** How much getting it right is worth, relative to `successValueUsd`. */
+      difficultyValue: { trivial: 0.1, simple: 0.25, moderate: 0.5, complex: 4, critical: 8 },
       safetyThreshold: 0.9,
       qualityFloor: { trivial: 0.45, simple: 0.55, moderate: 0.7, complex: 0.8, critical: 0.88 },
-      balanced: { successTie: 0.02, softBudgetUsd: null, targetLatencyMs: null },
+      balanced: { softBudgetUsd: null, targetLatencyMs: null },
       quality: { latencyCapMs: null },
     },
     /** Hierarchical Beta posterior over verified outcomes. */
@@ -419,7 +424,8 @@ export const defaults = {
     /**
      * Effort is an axis of the ranked action. `auto` enumerates one action per level
      * the model supports up to `ceiling`; `follow` and `fixed` produce one action.
-     * `byDifficulty` no longer picks the level; it documents the 0.3.x baseline.
+     * `byDifficulty` is the effort each difficulty is expected to need: less than that
+     * lowers the predicted success, more does not raise it without measured outcomes.
      */
     thinking: {
       mode: 'auto',
@@ -448,6 +454,17 @@ export const defaults = {
   },
 };
 /**
+ * Whether a request only makes sense with the previous ones ("go on", "yes", "fix it").
+ * A short request that names its own work stands alone: what was asked before, and its
+ * risks, say nothing about it.
+ */
+export function isFollowUp(text) {
+  const raw = String(text ?? '').trim();
+  if (ANAPHORA.test(raw)) return true;
+  if (raw.length > 40) return false;
+  return raw.split(/\s+/).length <= 2 || !ACTION_INTENTS.some((k) => INTENT_RX[k].test(raw));
+}
+/**
  * Free, deterministic assessment. Besides the legacy fields it returns
  * `features` (RoutingFeatures): multi-label intents, capabilities, risk with
  * source and confidence, horizon and context signals.
@@ -456,6 +473,8 @@ export function assess(
   text,
   {
     images = false,
+    /** Whether the image is new in this request; one the model already answered is not. */
+    freshImage = images,
     contextTokens = 0,
     caption = null,
     observationText = null,
@@ -480,7 +499,7 @@ export function assess(
   for (const category of own.deterministic) put(category, 'deterministic', 1);
   for (const [category, confidence] of Object.entries(own.semantic))
     put(category, 'semantic', confidence);
-  const anaphoric = raw.trim().length <= 40 || ANAPHORA.test(raw);
+  const anaphoric = isFollowUp(raw);
   const carried = new Set(
     [...previousRisks, ...(observationText ? riskHits(observationText).deterministic : [])].filter(
       (c) => CONTEXT_CARRIED.includes(c),
@@ -490,7 +509,7 @@ export function assess(
   for (const category of inheritedRisks)
     if (risks.includes(category)) put(category, 'context', 1);
   if (caption) for (const category of riskHits(caption).deterministic) put(category, 'caption', 1);
-  const imageUninspected = images && !caption;
+  const imageUninspected = images && freshImage && !caption;
   const ordered = risks.filter((r) => categories.has(r));
   const hard = ordered.filter((r) => HARD_SOURCES.has(categories.get(r).source));
   const semantic = ordered.filter((r) => categories.get(r).source === 'semantic');
@@ -704,6 +723,11 @@ export function validateAssessment(value) {
  * would be an attempt to route around a refusal.
  */
 export function failureClass(message = '') {
+  // Checked first: these messages also mention tokens, budgets and permissions.
+  if (/\b402\b|insufficient[ _](?:credit|quota|balance|funds)|(?:requires? more|out of|not enough|no) credits?\b|\busage limits?\b|credit balance|exceeded your current quota/i.test(message))
+    return 'credit';
+  if (/not a valid model|model[^.\n]{0,80}(?:not found|does not exist)|no endpoints found|unknown model/i.test(message))
+    return 'missing';
   return /context|overflow|token.?limit/i.test(message)
     ? 'context'
     : /\b40[13]\b|permission|budget|policy|denied/i.test(message)
@@ -712,7 +736,7 @@ export function failureClass(message = '') {
         ? 'capability'
         : /\b(?:429|503)\b|overload/i.test(message)
           ? 'server'
-          : /network|timeout|stream/i.test(message)
+          : /network|timeout|stream|ECONNREFUSED|ECONNRESET|fetch failed|connection (?:error|refused)|socket hang up/i.test(message)
             ? 'network'
             : 'quality';
 }
@@ -724,7 +748,7 @@ export function tokenEstimate(model, input = 1000, output = 256) {
     !Number.isFinite(p.output) ||
     p.input < 0 ||
     p.output < 0 ||
-    (p.input + p.output === 0 && !model.local)
+    (p.input + p.output === 0 && !model.local && !model.free)
   )
     return null;
   return (p.input * input + p.output * output) / 1e6;
@@ -796,7 +820,7 @@ export class Classifiers {
   async quote(ctx, config, { engine = config.engine, signal, inputChars = 0 } = {}) {
     if (!config.enabled || !config.allowRemote || !this.circuit.ready())
       return { fallback: 'classifier-disabled/privacy/circuit' };
-    const available = ctx.modelRegistry.getAvailable();
+    const available = ctx.modelRegistry.getAvailable().filter((m) => !config.blocked?.(m));
     const jevParts = config.model.split('/');
     let jev = ctx.modelRegistry.findOfType?.('classifier', jevParts.shift(), jevParts.join('/')) ?? null;
     if (
@@ -922,7 +946,7 @@ export class Classifiers {
                 kinds.join(',') +
                 '. difficulty: ' +
                 difficulties.join(',') +
-                '. risks: ' +
+                '. Difficulty guide: trivial = greeting or one known command; simple = lookup, explanation or a small edit in one place; moderate = routine change or fix in a few files; complex = design, refactoring across modules or hard debugging; critical = irreversible or production-impacting change. Judge the work asked for, not the words used. risks: ' +
                 risks.join(',') +
                 '. riskImpact: ' +
                 impacts.join(',') +

@@ -53,6 +53,7 @@ const saved = async (dir) =>
 const readBack = (id, c) =>
   ({
     language: c.locale ?? 'en',
+    contextLimit: String(c.context?.compaction?.costLimitTokens),
     enabled: c.enabled === true,
     preset: c.preset,
     control: c.control,
@@ -75,13 +76,17 @@ const readBack = (id, c) =>
   })[id];
 
 test('every value the panel offers is accepted by the same table that writes it', async (t) => {
-  const { dir, f, screens } = await open(t);
+  // A learning row that was changed stays visible, so it can be changed back.
+  const { dir, f, screens } = await open(t, `${SEED}  adaptive:\n    bandit: 'off'\n`);
   const running = f.command('economist', '');
-  const screen = await waitForScreen(screens);
+  const root = await waitForScreen(screens);
+  const walked = [];
+  const walk = async (screen) => {
   const panel = screen.component;
   const fields = panel.controller.session.fields;
-  assert.ok(fields.length >= 20, `expected at least 20 fields, found ${fields.length}`);
+  walked.push(...fields);
   for (const field of fields) {
+    if (field.id === 'saveTo') continue; // where to write, not a setting: has its own test
     if (field.kind === 'boolean') {
       const before = panel.controller.session.draft[field.id];
       await focus(panel, field.id);
@@ -112,9 +117,17 @@ test('every value the panel offers is accepted by the same table that writes it'
       assert.equal(screen.closed, false, `${field.id}: saving keeps the panel open`);
     }
   }
-  assert.deepEqual(fields.find((f) => f.id === 'cadence').choices.map((c) => c.id), ['session', 'prompt', 'subagent']);
-  assert.equal(fields.find((f) => f.id === 'selected-as'), undefined);
-  await press(panel, KEY.esc);
+  };
+  await walk(root);
+  await focus(root.component, 'advanced');
+  await press(root.component, KEY.enter);
+  const advanced = await waitForScreen(screens, 2);
+  await walk(advanced);
+  assert.ok(walked.length >= 22, `expected at least 22 fields, found ${walked.length}`);
+  assert.deepEqual(walked.find((f) => f.id === 'cadence').choices.map((c) => c.id), ['session', 'prompt', 'subagent']);
+  assert.equal(walked.find((f) => f.id === 'selected-as'), undefined);
+  await press(advanced.component, KEY.esc);
+  await press((await waitForScreen(screens, 3)).component, KEY.esc);
   await running;
 });
 
