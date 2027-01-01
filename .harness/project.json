@@ -29,6 +29,7 @@
     ],
     "releasePrefix": "release/",
     "hotfixPrefix": "hotfix/",
+    "releaseFlow": "aprovado",
     "allowDirectPushToMain": false,
     "publishRemote": "origin",
     "protection": {
