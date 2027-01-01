@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+### Mudanças de negócio
+- A escolha do modelo passa a considerar só o que a pessoa escreveu. Textos trazidos por outras extensões, saídas de comandos e resumos da conversa não tornam mais um pedido simples em tarefa crítica.
+- O modelo permanece o mesmo durante um pedido. Entre pedidos, só muda por trabalho mais difícil, ganho claro ou modelo indisponível.
+- Provedor sem crédito, servidor local fora do ar e modelo inexistente saem da escolha por um tempo, em todas as sessões, e voltam sozinhos, após uma resposta ou com `/economist providers reset`.
+- A política equilibrada pesa o valor do acerto conforme a dificuldade, o custo e a espera; o modelo mais caro fica para o trabalho que o justifica.
+- Modelos servidos no próprio computador entram na escolha com custo zero.
+- Pedidos que as regras não resolvem passam a ser classificados pelo modelo pago mais barato do conjunto, dentro do teto de custo por decisão.
+- Conversas a partir de 180 mil tokens geram aviso de custo, pergunta ou compactação, conforme a configuração, inclusive com modelo escolhido à mão.
+- As configurações podem valer para todos os projetos.
+- Lançar versão passa a ter aprovação: um pedido de integração leva a `develop` para a release antes de a versão existir, e a versão publicada sai sempre da `main`.
+
+### Mudanças de experiência
+- O rodapé mostra por que o modelo foi escolhido, e toda troca de modelo entre pedidos é avisada com o motivo.
+- O painel abre com poucas opções do dia a dia; as demais ficam em "Configurações avançadas", e as de aprendizado só aparecem quando há dados para usá-las.
+- "Controle" agora se chama "Quando a conversa fica longa", com opções que dizem o que fazem: compactar sozinho, perguntar antes ou só avisar.
+- Imagens já respondidas e falhas antigas não encarecem mais os pedidos seguintes, e imagens grandes não causam mais o erro de conversa sem espaço.
+- O rodapé segue o idioma do projeto, em vez de aparecer sempre em português.
+
+### Mudanças técnicas
+- `objectives.balanced.successTie` deixa de ter efeito e é ignorado; entra `objectives.difficultyValue`. O prior de sucesso cai quando o esforço está abaixo do esperado para a dificuldade.
+- `thinkingLevelMap.off: null` é respeitado: `off` não é mais oferecido a modelos que sempre raciocinam.
+- Famílias Claude têm tier inicial fixo; os demais modelos seguem ordenados por preço.
+- O painel grava só o que mudou, com `configVersion: 2`; arquivo no formato antigo continua sendo regravado inteiro.
+- `peerDependencies` aceita o Pi até a série 1.12, verificada com o carregador e o painel do Pi 1.12.0.
+- Testes de regressão com texto sintético para cada problema relatado (`test/routing-trust.test.mjs`).
+- Configuração do Cursor e do Codex removida; o repositório atende só o Claude Code e o Pi.
+- A automação do GitHub ficou só com a abertura de pedidos de integração e o versionamento; segredos continuam verificados no Actions, por o repositório ser público.
+- Automação de versão no GitHub Actions passa ao fluxo com aprovação, com fechamento automático do changelog e branches `ajuste/` e `retorno/`.
+
+## 2.1.0 — 2026-12-24
+
 ### Themes
 
 - On load, the extension copies the terminal adapter's color themes to `<agent-dir>/themes/` and lists them in the running session, so they appear in `/settings` without a separate install. It never selects a theme or overwrites an edited one; `PI_DESIGN_THEMES=off` skips the copy.
@@ -26,6 +57,15 @@
 - An untrusted project shows the language row as locked; global locks show as `[locked: global policy]` on their rows instead of hiding them.
 - Enabling routing with an empty pool states in the panel which models Ctrl+S will add; the separate confirmation dialog inside the save is gone.
 - Tests drive the real panel by key bytes with the pi-tui 1.6.0 keybindings (new devDependency `@earendil-works/pi-tui@1.6.0`); `npm run test:host` loads an isolated copy without `node_modules/pi-tui` through the installed Pi loader and renders every screen at 40/80/120 columns.
+
+### Mudanças técnicas
+- O GitHub Actions passou a rodar só verificações curtas; testes e build ficam no Jenkins.
+- Merges com texto livre e reversões não travam mais o versionamento automático.
+
+## 2.0.1 — 2026-11-27
+
+### Mudanças técnicas
+- Abertura automática de pedidos de integração e versionamento por Conventional Commits; sem mudança no uso da extensão.
 
 ## 2.0.0 — 2026-11-18
 

@@ -27,6 +27,25 @@ export function tierPrior(tier) {
   const t = Math.max(1, Math.round(Number(tier) || 1));
   return Math.min(0.97, t <= 5 ? TIER_PRIOR[t] : 0.91 + 0.02 * (t - 5));
 }
+/** Extra chance of failing per effort level below what the difficulty is expected to need. */
+const SHORT_EFFORT_PENALTY = 1.15;
+/**
+ * The tier prior, lowered when the effort is below the expected one. More effort than
+ * expected earns nothing until verified outcomes show it does: both are estimates.
+ */
+export function effortPrior(tier, effort, expectedEffort = null) {
+  const prior = tierPrior(tier);
+  if (!expectedEffort) return prior;
+  const short = Math.max(0, levelRank(expectedEffort) - levelRank(effort));
+  return 1 - Math.min(1, (1 - prior) * SHORT_EFFORT_PENALTY ** short);
+}
+/** Objectives for one request: being right is worth more when the work is harder. */
+export function objectivesFor(objectives = {}, difficulty = null) {
+  const weight = objectives.difficultyValue?.[difficulty];
+  return finite(weight)
+    ? { ...objectives, successValueUsd: (objectives.successValueUsd ?? 1) * weight }
+    : objectives;
+}
 export const modelKey = (m) => `${m.provider}/${m.id}`;
 export const modelVersion = (m) => m?.revision ?? m?.version ?? 'version-unknown';
 export const actionId = (modelId, effort) => `${modelId}#${effort}`;
@@ -180,7 +199,7 @@ const sameAction = (r, action) =>
  * prior (weight alpha+beta) and, when enabled, a Bradley-Terry preference.
  */
 export function predictSuccess(features, action, ctx = {}) {
-  const { outcomes = [], stats = {}, now = Date.now(), embed = null, learned = {}, preference = null } = ctx;
+  const { outcomes = [], stats = {}, now = Date.now(), embed = null, learned = {}, preference = null, expectedEffort = null } = ctx;
   const alpha = stats.alpha ?? 1,
     beta = stats.beta ?? 3;
   const weight = (r) => decay(r, now, stats.halfLifeDays ?? 30);
@@ -214,7 +233,7 @@ export function predictSuccess(features, action, ctx = {}) {
     const b = betaPosterior(poolT, { alpha, beta });
     components.push({ w: 0.5 * poolT.n, p: b.pSuccess, v: b.variance });
   }
-  const prior = tierPrior(action.tier),
+  const prior = effortPrior(action.tier, action.effort, expectedEffort),
     k = alpha + beta;
   components.push({ w: k, p: prior, v: (prior * (1 - prior)) / (k + 1) });
   const bt = preference?.get?.(actionId(action.modelId, action.effort));
@@ -320,7 +339,7 @@ export function priceAction(model, { input = 0, cached = 0, visible = 0, reasoni
     !finite(p.output) ||
     p.input < 0 ||
     p.output < 0 ||
-    (p.input + p.output === 0 && !model.local)
+    (p.input + p.output === 0 && !model.local && !model.free)
   )
     return { usd: null, flags };
   let reasoningPrice = p.output;
@@ -475,13 +494,18 @@ export function rankActions(pool, a, conf, env = {}) {
     if (m.auth === false) shared.push('authentication');
     if (!finite(m.tier) || m.tier < 1) shared.push('unverified-tier');
     if ((m.tier ?? 1) < tier) shared.push('tier');
-    if (m.health === false) shared.push('health');
+    if (m.health === false) shared.push(m.healthReason ? `provider-${m.healthReason}` : 'health');
     if (a.requiresTools && m.tools !== true) shared.push('tool-compatibility-unverified');
     if (a.requiresImageInput && !m.input?.includes('image')) shared.push('image');
     if (m.dataAllowed === false || (executorPolicy === 'deny' && m.local !== true)) shared.push('privacy');
     if (excludeModels.has(id)) shared.push('retry-excluded');
     if (restrictModels && !restrictModels.has(id)) shared.push('not-fallback-provider');
     const input = inputTokensByModel?.get(id) ?? a.estimatedInputTokens;
+    // Only `auto` compares efforts; a level the user pinned is not second-guessed. A
+    // model that cannot reach the expected level is already judged by its tier.
+    const expected = thinking.byDifficulty?.[a.difficulty];
+    const expectedEffort =
+      (thinking.mode ?? 'auto') === 'auto' && !m.scopedLevel && expected ? clampLevel(expected, m) : null;
     for (const effort of [...new Set(effortsFor(m, thinking, { selectedLevel, forceEffort }))]) {
       const reason = [...shared];
       const action = { modelId: id, effort, version: modelVersion(m), tier: m.tier ?? 1 };
@@ -497,7 +521,7 @@ export function rankActions(pool, a, conf, env = {}) {
         rejected.push({ model: id, thinkingLevel: effort, tier: m.tier ?? 1, reasonCodes: [...new Set(reason)] });
         continue;
       }
-      const prediction = predictSuccess(features, action, predictCtx);
+      const prediction = predictSuccess(features, action, { ...predictCtx, expectedEffort });
       const price = priceAction(m, {
         input,
         visible: tokens.visibleP50,
@@ -613,7 +637,6 @@ export function selectAction(actions, { policy = 'balanced', floor = 0.7, safety
   const safe = (a) => a.pSafe == null || a.pSafe >= safetyThreshold;
   const passes = (a) => a.pSuccess >= floor && safe(a);
   const byId = (x, y) => cmp(x.id, y.id);
-  const lv = objectives.latencyValueUsdPerSecond ?? 0.01;
   const latencyCap =
     policy === 'quality'
       ? objectives.quality?.latencyCapMs
@@ -641,13 +664,12 @@ export function selectAction(actions, { policy = 'balanced', floor = 0.7, safety
       return [...set].sort(
         (x, y) => x.latency.p95Ms - y.latency.p95Ms || cmp(cost(x), cost(y)) || y.pSuccess - x.pSuccess || byId(x, y),
       );
-    const best = Math.max(...set.map((a) => a.pSuccess));
-    const tie = objectives.balanced?.successTie ?? 0.02;
-    const score = (a) => cost(a) + (a.latency.p95Ms / 1000) * lv;
-    const order = (x, y) =>
-      cmp(score(x), score(y)) || y.pSuccess - x.pSuccess || x.latency.p95Ms - y.latency.p95Ms || byId(x, y);
-    const band = set.filter((a) => a.pSuccess >= best - tie).sort(order);
-    return [...band, ...set.filter((a) => !band.includes(a)).sort(order)];
+    // Balanced weighs all three in dollars: what success is worth, what it costs, the wait.
+    const score = (a) => actionUtility(policy, a, objectives);
+    return [...set].sort(
+      (x, y) =>
+        cmp(score(y), score(x)) || y.pSuccess - x.pSuccess || x.latency.p95Ms - y.latency.p95Ms || byId(x, y),
+    );
   };
   for (const [useLatency, useSoft, policyResult] of [
     [true, true, 'selected'],
@@ -700,16 +722,16 @@ export function selectAction(actions, { policy = 'balanced', floor = 0.7, safety
   };
 }
 /**
- * The fast set: the cheap group whose pSuccess clears the floor with margin.
+ * The fast set: the cheap group whose pSuccess clears the floor with margin, starting
+ * at the cheapest action that clears it. One weak cheap model must not cancel it.
  * Callers only ask when no risk, checkpoint, tool failure or uninspected image
  * blocks the fast phase.
  */
 export function fastSet(accepted, { floor, margin = 0.05, executionModels = [] } = {}) {
-  const priced = accepted.filter((a) => finite(a.policyCostUsd));
-  if (!priced.length) return null;
-  const cheapest = priced.reduce((x, y) => (y.policyCostUsd < x.policyCostUsd ? y : x));
-  if (cheapest.pSuccess < floor + margin) return null;
-  let set = priced.filter((a) => a.tier <= cheapest.tier && a.pSuccess >= floor + margin);
+  const good = accepted.filter((a) => finite(a.policyCostUsd) && a.pSuccess >= floor + margin);
+  if (!good.length) return null;
+  const cheapest = good.reduce((x, y) => (y.policyCostUsd < x.policyCostUsd ? y : x));
+  let set = good.filter((a) => a.tier <= cheapest.tier);
   if (executionModels.length) {
     const restricted = set.filter((a) => executionModels.includes(a.modelId));
     if (restricted.length) set = restricted;
@@ -926,6 +948,7 @@ export function scanMessages(messages = []) {
   const commands = new Map();
   let toolRounds = 0,
     failures = 0,
+    failureStreak = 0,
     last = null,
     fileToolSeen = false,
     wrote = false,
@@ -948,11 +971,12 @@ export function scanMessages(messages = []) {
       toolRounds++;
       last = classifyObservation(message, commands.get(message.toolCallId) ?? '');
       if (last.failed) failures++;
+      failureStreak = last.failed ? failureStreak + 1 : 0;
       if (last.verified) verifierSeen = true;
       if (last.tool !== 'command') fileToolSeen = true;
     }
   }
-  return { toolRounds, failures, last, fileToolSeen, wrote, verifierSeen, filesTouched: paths.size };
+  return { toolRounds, failures, failureStreak, last, fileToolSeen, wrote, verifierSeen, filesTouched: paths.size };
 }
 /**
  * The audited routing state. File paths are counted, never stored; the observation
@@ -1022,6 +1046,7 @@ const FIX = {
   unavailable: 'autentique o provedor com /login ou troque com /model',
   'out-of-scope': 'adicione-o em /scoped-models ou rode /economist scope all',
   health: 'escolha outro modelo com /model',
+  'provider-credit': 'adicione crédito e rode /economist providers reset, ou escolha outro modelo',
   privacy: 'revise executor.dataPolicy ou dataAllowed do candidato',
   'tool-compatibility-unverified': 'marque tools com /economist candidates add <modelo> <tier> --tools on',
   'reasoning-unavailable': 'escolha um modelo que pensa, com esforço acima de off',

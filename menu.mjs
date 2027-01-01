@@ -203,12 +203,14 @@ export function missingHostExports(tuiPkg) {
 }
 
 /** Flat panel values from the nested `modelEconomist` section. */
-export function panelValues(conf, locale) {
+export function panelValues(conf, locale, saveTo = 'project') {
   return {
     language: normalizeLocale(locale),
+    saveTo,
     enabled: conf.enabled === true,
     preset: conf.preset ?? 'custom',
     control: conf.control ?? 'advisory',
+    contextLimit: String(conf.context?.compaction?.costLimitTokens ?? 0),
     contextEnabled: conf.context?.enabled !== false,
     retrievalBudget: String(conf.context?.retrieval?.budgetTokens ?? 2048),
     privacyExecutor: conf.executor?.dataPolicy ?? 'allow',
@@ -232,6 +234,7 @@ export function panelValues(conf, locale) {
 export const PANEL_COMMANDS = Object.freeze({
   preset: 'preset',
   control: 'control',
+  contextLimit: 'context-limit',
   contextEnabled: 'context-enabled',
   retrievalBudget: 'retrieval-budget',
   privacyExecutor: 'privacy',
@@ -251,14 +254,15 @@ export const PANEL_COMMANDS = Object.freeze({
 });
 
 /**
- * Every field of the root panel, ordered by how often it matters: language, routing,
- * the v2 priority and its consequences, then the individual routing knobs.
+ * The fields of the root panel (`basic`) or of its "Advanced settings" screen, ordered by
+ * how often they matter. `experimental` adds the rows that learn from verified outcomes;
+ * without that evidence they change nothing, so the caller keeps them hidden.
  *
  * `options.enums` carries the allowed ids from the extension (one table for commands and
  * panel); `options.values` adds a stored value that is outside the list, so an untouched
  * legacy value never blocks a save; `options.locks` maps field id → lock source.
  */
-export function economistFields(locale, { enums, values = {}, locks = {} }) {
+export function economistFields(locale, { enums, values = {}, locks = {}, section = 'basic', experimental = false }) {
   const t = (key, vars) => translate(locale, key, vars);
   const ids = (id, list, label = (v) => v) => {
     const all = [...list];
@@ -282,29 +286,39 @@ export function economistFields(locale, { enums, values = {}, locks = {} }) {
       return v;
     }
   };
-  return [
+  const basic = [
     select('language', ['en', 'pt-BR'], t('language.row'), t('language.description'), (v) => localeName(v)),
     boolean('enabled', t('row.enabled'), t('desc.enabled')),
     select('preset', enums.presets, t('row.preset'), t('desc.preset'), known('choice.preset')),
+    select('cadence', enums.cadences, t('row.cadence'), t('desc.cadence')),
+    select('mode', enums.modes, t('row.mode'), t('desc.mode.fallback')),
+    select('thinking', enums.thinking, t('row.thinking'), t('desc.thinking')),
+    select('ceiling', enums.levels.filter((l) => l !== 'off'), t('row.ceiling'), t('desc.ceiling')),
+    select('scope', enums.scopes, t('row.scope'), t('desc.scope'), known('choice.scope')),
     select('control', enums.controls, t('row.control'), t('desc.control'), known('choice.control')),
+    select('contextLimit', ['0', '100000', '180000', '250000', '400000'], t('row.contextLimit'), t('desc.contextLimit'),
+      (v) => (v === '0' ? t('value.noLimit') : t('value.tokens', { count: v }))),
+    select('saveTo', ['project', 'global'], t('row.saveTo'), t('desc.saveTo'), known('choice.saveTo')),
+  ];
+  const advanced = [
+    select('policy', enums.policies, t('row.policy'), t('desc.policy.fallback')),
+    select('fixed', enums.levels, t('row.fixed'), t('desc.fixed')),
     boolean('contextEnabled', t('row.contextEnabled'), t('desc.contextEnabled')),
     select('retrievalBudget', ['1024', '2048', '4096', '8192'], t('row.retrievalBudget'), t('desc.retrievalBudget'),
       (v) => t('value.tokens', { count: v })),
     select('privacyExecutor', ['deny', 'redact', 'allow'], t('row.privacyExecutor'), t('desc.privacyExecutor'), known('choice.privacy')),
     select('privacyClassifier', ['deny', 'redact', 'allow'], t('row.privacyClassifier'), t('desc.privacyClassifier'), known('choice.privacy')),
     select('privacyTelemetry', ['deny', 'redact', 'allow'], t('row.privacyTelemetry'), t('desc.privacyTelemetry'), known('choice.privacy')),
-    select('cadence', enums.cadences, t('row.cadence'), t('desc.cadence')),
-    select('mode', enums.modes, t('row.mode'), t('desc.mode.fallback')),
-    select('policy', enums.policies, t('row.policy'), t('desc.policy.fallback')),
-    select('thinking', enums.thinking, t('row.thinking'), t('desc.thinking')),
-    select('ceiling', enums.levels.filter((l) => l !== 'off'), t('row.ceiling'), t('desc.ceiling')),
-    select('fixed', enums.levels, t('row.fixed'), t('desc.fixed')),
-    select('scope', enums.scopes, t('row.scope'), t('desc.scope'), known('choice.scope')),
-    select('rollout', enums.stages, t('row.rollout'), t('desc.rollout')),
-    select('algorithm', ['expected-cost', 'cascade', 'bandit'], t('row.algorithm'), t('desc.algorithm')),
-    select('bandit', ['off', 'shadow', 'active'], t('row.bandit'), t('desc.bandit')),
-    boolean('delegation', t('row.delegation'), t('desc.delegation')),
+    ...(experimental
+      ? [
+          select('rollout', enums.stages, t('row.rollout'), t('desc.rollout')),
+          select('algorithm', ['expected-cost', 'cascade', 'bandit'], t('row.algorithm'), t('desc.algorithm')),
+          select('bandit', ['off', 'shadow', 'active'], t('row.bandit'), t('desc.bandit')),
+          boolean('delegation', t('row.delegation'), t('desc.delegation')),
+        ]
+      : []),
   ];
+  return section === 'advanced' ? advanced : basic;
 }
 
 /** Fields of the pool screen: membership, tier and tools for each candidate. */

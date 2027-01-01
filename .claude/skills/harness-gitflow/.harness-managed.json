@@ -1,11 +1,12 @@
 {
   "schema": "harness/skill-copy/v1",
   "source": "harness-gitflow",
-  "version": "0.3.0",
+  "version": "1.3.1",
   "files": {
     "metadata.yaml": "8bce61efd425a77e8b7ec39197c47de63049b9198eeb16635a53df5c384fd975",
-    "procedures/release.md": "03af757b484f26d2e3a821d3b3c1158531de755a69d4eb689b2ceea7970993d2",
-    "references/branch-policy.md": "415b09dcd6ec02f45453133e2cd3435d50dc2e97925e30ef4aea95555730c14b",
-    "SKILL.md": "b25c9b7d903f1c913c01512f411a4e9142e66941a9ae24fe4a39f379bada7a46"
+    "procedures/release.md": "cad8da6b06a1d79f2693269e291da8ad221065977fef36ff08a61d23aa25423b",
+    "references/branch-policy.md": "4a6c3b961acb5dc0628ccfa8e5e5f42bb71995e10f7c4284628ce8b8751e2f73",
+    "references/workspace.md": "61b656df0b6a2ceccf7bd14598e5d6e6f56f0cd1ac8bc75603dc47d1e61bb869",
+    "SKILL.md": "9d9e55d680c6c9a4ca498e909bc28a8755ba57cee0419733b94e390b1b1d18d4"
   }
 }

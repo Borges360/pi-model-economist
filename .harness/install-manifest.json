@@ -16,34 +16,6 @@
         "harness-quickstart"
       ]
     },
-    "codex": {
-      "sourceVersion": "0.3.0",
-      "skillsDir": ".agents/skills",
-      "skills": [
-        "grill-me",
-        "harness-ci-jenkins",
-        "harness-design-system",
-        "harness-evolve",
-        "harness-gitflow",
-        "harness-multi-project",
-        "harness-operate",
-        "harness-quickstart"
-      ]
-    },
-    "cursor": {
-      "sourceVersion": "0.3.0",
-      "skillsDir": ".agents/skills",
-      "skills": [
-        "grill-me",
-        "harness-ci-jenkins",
-        "harness-design-system",
-        "harness-evolve",
-        "harness-gitflow",
-        "harness-multi-project",
-        "harness-operate",
-        "harness-quickstart"
-      ]
-    },
     "claude": {
       "sourceVersion": "0.3.0",
       "skillsDir": ".claude/skills",
@@ -65,10 +37,6 @@
       "source": "skills/grill-me/",
       "reason": "procedimento comum copiado para abertura isolada do produto (recibo .harness-managed.json)",
       "consumers": [
-        "codex",
-        "cursor",
-        "devin",
-        "hermes",
         "pi"
       ]
     },
@@ -77,10 +45,6 @@
       "source": "skills/harness-ci-jenkins/",
       "reason": "procedimento comum copiado para abertura isolada do produto (recibo .harness-managed.json)",
       "consumers": [
-        "codex",
-        "cursor",
-        "devin",
-        "hermes",
         "pi"
       ]
     },
@@ -89,10 +53,6 @@
       "source": "skills/harness-design-system/",
       "reason": "procedimento comum copiado para abertura isolada do produto (recibo .harness-managed.json)",
       "consumers": [
-        "codex",
-        "cursor",
-        "devin",
-        "hermes",
         "pi"
       ]
     },
@@ -101,10 +61,6 @@
       "source": "skills/harness-evolve/",
       "reason": "procedimento comum copiado para abertura isolada do produto (recibo .harness-managed.json)",
       "consumers": [
-        "codex",
-        "cursor",
-        "devin",
-        "hermes",
         "pi"
       ]
     },
@@ -113,10 +69,6 @@
       "source": "skills/harness-gitflow/",
       "reason": "procedimento comum copiado para abertura isolada do produto (recibo .harness-managed.json)",
       "consumers": [
-        "codex",
-        "cursor",
-        "devin",
-        "hermes",
         "pi"
       ]
     },
@@ -125,10 +77,6 @@
       "source": "skills/harness-multi-project/",
       "reason": "procedimento comum copiado para abertura isolada do produto (recibo .harness-managed.json)",
       "consumers": [
-        "codex",
-        "cursor",
-        "devin",
-        "hermes",
         "pi"
       ]
     },
@@ -137,10 +85,6 @@
       "source": "skills/harness-operate/",
       "reason": "procedimento comum copiado para abertura isolada do produto (recibo .harness-managed.json)",
       "consumers": [
-        "codex",
-        "cursor",
-        "devin",
-        "hermes",
         "pi"
       ]
     },
@@ -149,10 +93,6 @@
       "source": "skills/harness-quickstart/",
       "reason": "procedimento comum copiado para abertura isolada do produto (recibo .harness-managed.json)",
       "consumers": [
-        "codex",
-        "cursor",
-        "devin",
-        "hermes",
         "pi"
       ]
     },
@@ -221,62 +161,6 @@
       ]
     },
     {
-      "path": ".codex-plugin/plugin.json",
-      "source": "packages/core/installer.mjs",
-      "reason": "Agent Plugin do Codex apontando para .agents/skills",
-      "consumers": [
-        "codex"
-      ]
-    },
-    {
-      "path": ".cursor/rules/ci-jenkins.mdc",
-      "source": "rules/ci-jenkins.md",
-      "reason": "regra no formato nativo do Cursor",
-      "consumers": [
-        "cursor"
-      ]
-    },
-    {
-      "path": ".cursor/rules/design-system.mdc",
-      "source": "rules/design-system.md",
-      "reason": "regra no formato nativo do Cursor",
-      "consumers": [
-        "cursor"
-      ]
-    },
-    {
-      "path": ".cursor/rules/gitflow.mdc",
-      "source": "rules/gitflow.md",
-      "reason": "regra no formato nativo do Cursor",
-      "consumers": [
-        "cursor"
-      ]
-    },
-    {
-      "path": ".cursor/rules/harness-core.mdc",
-      "source": "rules/harness-core.md",
-      "reason": "regra no formato nativo do Cursor",
-      "consumers": [
-        "cursor"
-      ]
-    },
-    {
-      "path": ".cursor/rules/pi-extensions.mdc",
-      "source": "rules/pi-extensions.md",
-      "reason": "regra no formato nativo do Cursor",
-      "consumers": [
-        "cursor"
-      ]
-    },
-    {
-      "path": ".cursor/rules/proactive-suggestions.mdc",
-      "source": "rules/proactive-suggestions.md",
-      "reason": "regra no formato nativo do Cursor",
-      "consumers": [
-        "cursor"
-      ]
-    },
-    {
       "path": ".harness/install-manifest.json",
       "source": "packages/core/installer.mjs",
       "reason": "recibo de versão, runtimes e matriz de gerenciados",
@@ -309,8 +193,6 @@
       "reason": "instruções gerenciadas convivendo com o domínio do produto",
       "consumers": [
         "claude",
-        "codex",
-        "cursor",
         "pi"
       ]
     },

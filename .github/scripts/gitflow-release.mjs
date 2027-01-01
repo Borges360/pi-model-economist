@@ -6,6 +6,7 @@
 //                                        mantém release/<versão> (develop + commit de versão) e o PR para main;
 //   release/** | hotfix/**             → hotfix recebe o commit de versão; abre PR para main;
 //   main                               → tag v<versão> + release com as notas e PR de retorno main → develop.
+// Com `releaseFlow: aprovado` na configuração, release, hotfix, ajuste e main seguem gitflow-approved.mjs.
 // Nunca integra PR: o merge continua humano. Não faz deploy (Jenkins) nem publica pacote.
 // Distribuído pelo harness como .github/scripts/gitflow-release.mjs, ao lado de version.mjs.
 /* global process, console, setTimeout -- o ESLint dos produtos também lê .github/scripts */
@@ -13,6 +14,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { runApproved } from "./gitflow-approved.mjs";
 import { applyVersion, findVersionFile, parseCommit, planVersion, releaseCommitVersion } from "./version.mjs";
 
 export const MARKER = "<!-- harness:gitflow-release -->";
@@ -56,11 +58,11 @@ export function createApi({ base, repo, token, fetchImpl = globalThis.fetch }) {
   };
 }
 
-/** `.github/harness-release.json`: nomes de main/develop e linha de base do histórico. */
+/** `.github/harness-release.json`: nomes de main/develop, linha de base do histórico e fluxo de release. */
 export function loadConfig(dir) {
   const path = join(dir, ".github", "harness-release.json");
   const raw = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
-  return { main: raw.main ?? "main", develop: raw.develop ?? "develop", baseline: raw.baseline ?? null };
+  return { main: raw.main ?? "main", develop: raw.develop ?? "develop", baseline: raw.baseline ?? null, releaseFlow: raw.releaseFlow ?? "direto" };
 }
 
 /** Commits (mais novo primeiro) de um intervalo, já interpretados. */
@@ -103,7 +105,7 @@ function prWorkflows(git, sha) {
   return names.filter((f) => /^\s*pull_request:/m.test(git.try("show", `${sha}:${f}`) ?? "")).length;
 }
 
-export async function run({ dir, ref, env = process.env, git = createGit(dir), api, log = console.log, sleep = wait }) {
+export async function run({ dir, ref, env = process.env, git = createGit(dir), api, log = console.log, sleep = wait, today }) {
   const cfg = loadConfig(dir);
   const onGitea = env.GITEA_ACTIONS === "true";
   git("fetch", "--force", "--tags", "--quiet", "origin",
@@ -157,6 +159,10 @@ export async function run({ dir, ref, env = process.env, git = createGit(dir), a
       [MARKER, `Retorno de \`${cfg.main}\` para \`${cfg.develop}\`${version ? ` depois da v${version}` : ""}.`, "",
         "Integre com **merge commit** (não squash): o commit de versão precisa chegar a develop."].join("\n"));
   };
+
+  if (cfg.releaseFlow === "aprovado" && !TOPIC.test(ref)) {
+    return runApproved({ dir, ref, cfg, git, api, act, result, bot: BOT, marker: MARKER, remote, isAncestor, tagExists, commitsIn, releaseNotes, topicTitle, ensurePr, approveChecks, today });
+  }
 
   if (ref === cfg.main) {
     const head = git("rev-parse", remote(cfg.main));
@@ -280,5 +286,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const token = env.GH_TOKEN ?? env.GITHUB_TOKEN;
   if (!token) { console.error("GH_TOKEN ausente"); process.exit(1); }
   const api = createApi({ base: env.GITHUB_API_URL ?? "https://api.github.com", repo: env.GITHUB_REPOSITORY, token });
-  run({ dir, ref: env.GITFLOW_REF ?? env.GITHUB_REF_NAME, env, api }).catch((error) => { console.error(error.message); process.exit(1); });
+  run({ dir, ref: env.GITFLOW_REF ?? env.GITHUB_REF_NAME, env, api }).then((result) => {
+    if (result.failed) { console.log(`::error::${result.failed}`); process.exitCode = 1; }
+  }).catch((error) => { console.error(error.message); process.exit(1); });
 }
