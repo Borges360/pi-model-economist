@@ -26,8 +26,7 @@
   (code only, host theme, no palette, tokens, mark or slogan). Never edit it by hand:
   regenerate it from the source checkout and keep `test/vendor.test.mjs` green.
 
-Use `.agents/skills/pi-model-economist` for product guidance. Its Cursor mirror
-is under `.cursor/skills/pi-model-economist`.
+Use `.agents/skills/pi-model-economist` for product guidance.
 
 <!-- harness:start -->
 ## Harness (bloco gerenciado)
