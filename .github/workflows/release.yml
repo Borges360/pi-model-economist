@@ -2,15 +2,17 @@
 # harness:gitflow-release — PR automático no Git Flow e versão semântica pelos Conventional
 # Commits (.github/scripts/gitflow-release.mjs + version.mjs, distribuídos pelo harness):
 #   feature/** e bugfix/** → PR para develop;
-#   develop → release/<versão> com o arquivo de versão e PR para main (feat = minor, fix/perf = patch, ! = major);
+#   develop → cria release/<versão> igual à main e abre o PR develop → release (feat = minor, fix/perf = patch, ! = major);
+#   release/** → depois desse PR: versão, changelog fechado e PR para main; ajuste/** → PR para a release;
 #   hotfix/** → commit de versão (patch) e PR para main;
-#   main → tag v<versão>, release com as notas e PR de retorno para develop.
+#   main → tag v<versão>, release com as notas e PR retorno/v<versão> → develop.
+# `releaseFlow: direto` em .github/harness-release.json mantém o fluxo anterior (release já com a develop).
 # Nunca integra PR: o merge continua humano. Deploy é exclusivamente pelo Jenkins.
 name: gitflow-release
 
 on:
   push:
-    branches: [main, develop, "feature/**", "bugfix/**", "codex/**", "release/**", "hotfix/**"]
+    branches: [main, develop, "feature/**", "bugfix/**", "codex/**", "release/**", "hotfix/**", "ajuste/**", "retorno/**"]
   workflow_dispatch:
 
 permissions:
