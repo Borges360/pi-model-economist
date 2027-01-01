@@ -11,6 +11,7 @@
 - Pedidos que as regras não resolvem passam a ser classificados pelo modelo pago mais barato do conjunto, dentro do teto de custo por decisão.
 - Conversas a partir de 180 mil tokens geram aviso de custo, pergunta ou compactação, conforme a configuração, inclusive com modelo escolhido à mão.
 - As configurações podem valer para todos os projetos.
+- Lançar versão passa a ter aprovação: um pedido de integração leva a `develop` para a release antes de a versão existir, e a versão publicada sai sempre da `main`.
 
 ### Mudanças de experiência
 - O rodapé mostra por que o modelo foi escolhido, e toda troca de modelo entre pedidos é avisada com o motivo.
@@ -28,6 +29,7 @@
 - Testes de regressão com texto sintético para cada problema relatado (`test/routing-trust.test.mjs`).
 - Configuração do Cursor e do Codex removida; o repositório atende só o Claude Code e o Pi.
 - A automação do GitHub ficou só com a abertura de pedidos de integração e o versionamento; segredos continuam verificados no Actions, por o repositório ser público.
+- Automação de versão no GitHub Actions passa ao fluxo com aprovação, com fechamento automático do changelog e branches `ajuste/` e `retorno/`.
 
 ## 2.1.0 — 2026-12-24
 

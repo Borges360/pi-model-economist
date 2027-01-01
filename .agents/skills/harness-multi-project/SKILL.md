@@ -23,6 +23,26 @@ cria o ausente, atualiza o gerenciado (`harness:managed`) ou a cópia idêntica 
 template legado e preserva workflow personalizado. `harness ci workflows` falha se
 qualquer workflow fizer deploy ou aplicar infraestrutura.
 
+Padrão desde 24/12/2026: no Actions fica só o `release.yml`; `secrets.yml`,
+`gitflow.yml` e `config.yml` gerenciados são removidos por `harness gitflow apply`
+(cada job consome no mínimo um minuto da cota). `gitflow.actions: checks` traz de volta; `secrets` mantém só o gitleaks, usado nos repositórios públicos do GitHub.
+As verificações ficam nos hooks locais (gitleaks no índice e Conventional Commits;
+binário por `harness gitflow scanner --write`) e no Jenkins
+(`jenkies/pipelines/lib/verificar-repo.sh`), antes do build de dev.
+
+`release.yml` (gitflow-release, com `.github/scripts/` `gitflow-release.mjs`,
+`gitflow-approved.mjs`, `version.mjs` e `changelog.mjs`, e `.github/harness-release.json`):
+no push, abre o PR do Git Flow (feature/bugfix → develop; develop e ajuste → release;
+release/hotfix → main; retorno → develop) e versiona por Conventional Commits
+(feat = minor, fix/perf = patch, `!` = major). Com `releaseFlow: aprovado`, a release nasce
+igual à main e só recebe versão e changelog depois do PR da develop; main recebe a tag
+`v<versão>` e a release. Nunca integra PR. No GitHub, o PR aberto pelo token do
+Actions deixa as execuções de `pull_request` em `action_required` (e as de
+`workflow_dispatch` não contam para a proteção): o orquestrador aprova as execuções
+pendentes do próprio SHA. O repositório precisa permitir que o Actions abra PR
+(`can_approve_pull_request_reviews`).
+Desligado por projeto com `gitflow: { autoRelease: false }` (fluxo próprio) e em FORK.
+
 ## Regras
 
 - Dry-run primeiro e registre o plano (arquivo → ação por projeto).

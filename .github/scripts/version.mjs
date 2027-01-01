@@ -159,6 +159,39 @@ export function runVersionHook(dir, file) {
   return true;
 }
 
+/** Texto de `<tag>` em `xml`, com a posição; primeira ocorrência. */
+function xmlTag(xml, tag) {
+  const m = new RegExp(`<${tag}>\\s*([^<]*?)\\s*</${tag}>`).exec(xml);
+  return m && { value: m[1], start: m.index, end: m.index + m[0].length };
+}
+
+/**
+ * Maven multimódulo: cada módulo repete a versão do pai em `<parent>` e o build quebra se ela
+ * ficar para trás. Atualiza os módulos declarados (recursivo) que herdam da versão anterior.
+ */
+export function syncPomModules(dir, from, to) {
+  const changed = [];
+  const visit = (folder) => {
+    const text = readFileSync(join(dir, folder, "pom.xml"), "utf8").replace(/<!--[\s\S]*?-->/g, "");
+    const artifact = xmlTag(text.replace(/<parent>[\s\S]*?<\/parent>/, ""), "artifactId")?.value;
+    for (const [, name] of text.matchAll(/<module>\s*([^<]+?)\s*<\/module>/g)) {
+      const child = join(folder, name); const path = join(dir, child, "pom.xml");
+      if (!existsSync(path)) continue;
+      const pom = readFileSync(path, "utf8");
+      const parent = /<parent>[\s\S]*?<\/parent>/.exec(pom);
+      const version = parent && xmlTag(parent[0], "version");
+      if (version?.value === from && xmlTag(parent[0], "artifactId")?.value === artifact) {
+        const block = `${parent[0].slice(0, version.start)}<version>${to}</version>${parent[0].slice(version.end)}`;
+        writeFileSync(path, pom.slice(0, parent.index) + block + pom.slice(parent.index + parent[0].length), "utf8");
+        changed.push(child.replaceAll("\\", "/"));
+      }
+      visit(child);
+    }
+  };
+  visit("");
+  return changed;
+}
+
 /** Grava a versão planejada no arquivo nativo (sem tag nem push) e roda o hook. Idempotente. */
 export function applyVersion(dir, plan) {
   if (!plan.ok || plan.status !== "release") return { written: false, reason: plan.status };
@@ -166,6 +199,6 @@ export function applyVersion(dir, plan) {
   if (file.version === plan.version) return { written: false, reason: "arquivo já na versão planejada" };
   const path = join(dir, file.file);
   writeFileSync(path, file.spec.write(readFileSync(path, "utf8"), plan.version), "utf8");
-  const synced = runVersionHook(dir, file.file);
+  const synced = file.file === "pom.xml" ? syncPomModules(dir, file.version, plan.version).length > 0 : runVersionHook(dir, file.file);
   return { written: true, file: file.file, from: file.version, to: plan.version, synced };
 }
