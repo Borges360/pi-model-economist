@@ -1,6 +1,7 @@
 import {
   createRuntime,
   merge,
+  changedOnly,
   output,
   usageText,
   buildCompletions,
@@ -17,6 +18,7 @@ import {
 import {
   defaults,
   assess,
+  isFollowUp,
   modelRoleOf,
   MODEL_ROLES,
   relabel,
@@ -28,6 +30,7 @@ import {
   levelRank,
   risks as RISK_CATEGORIES,
   levels as THINKING_LEVELS,
+  difficulties as DIFFICULTIES,
 } from './routing.mjs';
 import {
   rankActions,
@@ -37,6 +40,7 @@ import {
   shouldClassify,
   actionUtility,
   explore,
+  objectivesFor,
   constrainRoleExploration,
   prepareOutcomes,
   recordVerifiedOutcome,
@@ -81,17 +85,37 @@ import {
   localeName,
   loadProjectLocale,
   commandReference,
-  normalizeLocale,
   translate,
 } from './lib/i18n.mjs';
 import { readFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { benchmark, benchmarkMatrix } from './benchmark.mjs';
 import { ContextEconomics, registerEconomicsTools } from './context/runtime.mjs';
 import { PRESETS, CONTROLS, STAGES, presetPatch, migrationPreview } from './lib/v2-config.mjs';
-import { switchDecision, contextualBandit, costCascade } from './routing/adaptive.mjs';
+import { switchDecision, contextualBandit, costCascade, promptHysteresis } from './routing/adaptive.mjs';
+import { humanFilter, messageTokens, servedFree, isLoopback, textOf } from './lib/conversation.mjs';
+import { ProviderHealth } from './lib/provider-health.mjs';
+import { familyTier, LOCAL_TIER } from './economics/tiers.mjs';
 import { evaluateOffline, readMatrix } from './learning/offline.mjs';
 import { economicsLines, economicsHeader } from './lib/v2-ui.mjs';
 import { remainingBudgets } from './economics/operations.mjs';
+/** Tool failures in a row, within one request, that justify one stronger model. */
+const TOOL_FAILURE_LIMIT = 3;
+/** The one reason worth showing beside the model; each id has a `why.*` text. */
+const whyOf = (a, codes, sel) =>
+  codes.some((c) => c.startsWith('retry-'))
+    ? 'retry'
+    : codes.includes('tool-failures')
+      ? 'tool-failures'
+      : codes.includes('sticky-infeasible')
+        ? 'replaced'
+        : sel.rolePreferenceResult === 'preferred'
+          ? 'preference'
+          : codes.includes('kept-model')
+            ? 'kept'
+            : a.risks.length
+              ? 'risk'
+              : a.difficulty;
 /** What a parent may tell the router about a child; nothing here is free text that leaves the machine. */
 const ENVELOPE_SCHEMA = {
   type: 'object',
@@ -147,12 +171,19 @@ export default function economist(pi, injected = {}) {
   const economics = new ContextEconomics(pi, rt, injected);
   let last = null,
     manualModel = null,
-    footerTui = null;
+    footerTui = null,
+    health = null;
+  /** Screen language of the footer and notices: the trusted project's, as in the panel. */
+  let screenLocale = 'en';
+  const readLocale = (ctx) => { screenLocale = loadProjectLocale(rt.root, Boolean(rt.root && ctx.isProjectTrusted?.())).locale; };
+  const say = (key, vars) => translate(screenLocale, key, vars);
+  economics.say = say;
   const failedTasks = new Set();
   const init = async (ctx) => {
     economics.beforeInit(ctx);
     await rt.init(ctx);
     await economics.init(ctx);
+    health ??= await new ProviderHealth(join(dirname(rt.globalConfigFile), 'provider-health.json')).load();
     const env = process.env.PI_ECONOMIST_MODELS;
     if (env && !rt.config.modelEconomist.candidates.length)
       rt.config.modelEconomist.candidates = env
@@ -160,6 +191,20 @@ export default function economist(pi, injected = {}) {
         .map((id, i) => ({ id, tier: i + 1, tools: true }));
   };
   const modelKey = (m) => `${m.provider}/${m.id}`;
+  /** Why this model cannot serve now: provider without credit, server down, unknown id. */
+  const downReason = (model) => health?.reason(model.provider) ?? health?.reason(modelKey(model)) ?? null;
+  /** Take a provider (or one model) out of the pool and tell the person once. */
+  const noteFailure = async (model, message, ctx) => {
+    const category = failureClass(message);
+    const offline =
+      isLoopback(model.baseUrl) &&
+      /ECONNREFUSED|ECONNRESET|fetch failed|connection (?:error|refused)|socket hang up/i.test(message);
+    const reason = ['credit', 'missing'].includes(category) ? category : offline ? 'offline' : null;
+    if (!reason) return null;
+    const target = reason === 'missing' ? modelKey(model) : model.provider;
+    if (await health.block(target, reason)) ctx.ui?.notify?.(say(`notice.down.${reason}`, { target }), 'warning');
+    return reason;
+  };
   /** Tool names the host exposes, as plain strings; descriptions never enter the state. */
   const availableToolNames = () => {
     try {
@@ -217,9 +262,11 @@ export default function economist(pi, injected = {}) {
           ...model,
           tier: spec.tier ?? i + 1,
           tools: spec.tools === true,
-          health: spec.health ?? true,
+          health: (spec.health ?? true) && !downReason(model),
+          healthReason: downReason(model),
           dataAllowed: spec.dataAllowed !== false,
           local: spec.local === true,
+          free: servedFree(model, spec),
           priorFailureRate: spec.priorFailureRate ?? 0.25,
           latencyMs: spec.latencyMs ?? 1000,
           auth: true,
@@ -348,7 +395,10 @@ export default function economist(pi, injected = {}) {
     const configured = conf.candidates.map(specId).filter(Boolean);
     const routable = routableModels(ctx, modelEconomist);
     const missing = configured.filter((id) => !routable.some((m) => m.value === id));
-    const reason = !configured.length
+    const down = candidates(ctx).filter((m) => m.healthReason);
+    const reason = down.length && down.length === candidates(ctx).length
+      ? `every model in the pool is out of service: ${down.map((m) => `${modelKey(m)} (${m.healthReason})`).join(', ')}. After fixing it, run /economist providers reset`
+      : !configured.length
       ? `no candidates are configured${scope.active ? `, and your ${scope.rows.length} scoped model(s) are not in a pool yet` : ''}, so there is nothing to route to`
       : missing.length
         ? `${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} not authenticated/available${scope.strict ? ' or outside /scoped-models' : ''} in this registry`
@@ -366,8 +416,11 @@ export default function economist(pi, injected = {}) {
     {
       simulate = false,
       images = false,
+      freshImage = images,
       contextTokens = 0,
       previous = null,
+      /** What the conversation was on: `{ difficulty, promptsSinceSwitch }`. Null keeps no one. */
+      stay = null,
       forceDifficulty = null,
       forceTier = null,
       reason = 'user',
@@ -394,7 +447,7 @@ export default function economist(pi, injected = {}) {
   ) => {
     await init(ctx);
     const conf = rt.config.modelEconomist;
-    const objectives = conf.objectives ?? defaults.modelEconomist.objectives;
+    const baseObjectives = conf.objectives ?? defaults.modelEconomist.objectives;
     const started = Date.now();
     const reasonCodes = [...extraReasonCodes];
     if (
@@ -432,6 +485,7 @@ export default function economist(pi, injected = {}) {
     }
     let a = assess(text, {
       images,
+      freshImage,
       contextTokens,
       caption,
       observationText: scan.last?.text ?? null,
@@ -462,7 +516,8 @@ export default function economist(pi, injected = {}) {
       // Only a prompt the human typed is worth interrupting them for: compaction
       // and extension calls must never raise a dialog.
       const rescue = await visionRescue(ctx, a, pool, interactive && reason === 'user');
-      if (rescue?.persist) await rt.save('modelEconomist', { candidates: rescue.persist });
+      if (rescue?.persist)
+        await rt.save('modelEconomist', { candidates: rescue.persist }, { global: (await rt.settingsHome('modelEconomist')) === 'global' });
       pool = rescue ? [...pool, rescue.candidate] : pool;
     }
     if (forceDifficulty) a = relabel(a, { difficulty: forceDifficulty, tools: true });
@@ -525,13 +580,13 @@ export default function economist(pi, injected = {}) {
       inputTokensByModel,
     };
     const floorOf = (assessment) =>
-      qualityFloorOverride ?? objectives.qualityFloor?.[assessment.difficulty] ?? 0.7;
+      qualityFloorOverride ?? baseObjectives.qualityFloor?.[assessment.difficulty] ?? 0.7;
     const selectOptions = (assessment) => ({
       policy: conf.policy,
       floor: floorOf(assessment),
-      safetyThreshold: objectives.safetyThreshold ?? 0.9,
+      safetyThreshold: baseObjectives.safetyThreshold ?? 0.9,
       remainingBudget: remaining,
-      objectives,
+      objectives: objectivesFor(baseObjectives, assessment.difficulty),
       preferredModel: conf.rolePreferences?.[modelRoleOf(assessment)]?.model ?? null,
       preferredEffort: (conf.thinking?.mode ?? 'auto') === 'auto'
         ? conf.rolePreferences?.[modelRoleOf(assessment)]?.effort ?? null
@@ -551,23 +606,35 @@ export default function economist(pi, injected = {}) {
       envelope?.privacy === 'deny' ? 'deny' : (conf.classifier.dataPolicy ?? 'redact');
     if (!simulate && allowClassification && !['rules', 'off', 'manual'].includes(conf.mode)) {
       const engine = ['jev', 'small-llm'].includes(conf.mode) ? conf.mode : conf.classifier.engine;
+      const explicit = (conf.classifier.smallLlmCandidates ?? []).length > 0;
       const classifierConf = {
         ...conf.classifier,
+        ...(explicit || engine === 'jev' ? {} : { smallLlmCandidates: defaultClassifier(pool, conf, ctx) }),
+        blocked: (m) => Boolean(downReason(m)),
         maxCostUsdPerDecision: Math.min(conf.classifier.maxCostUsdPerDecision, remaining),
       };
       let call = true,
         voi = null;
       if (['hybrid', 'learned'].includes(conf.mode)) {
-        const quote = await classifiers.quote(ctx, classifierConf, {
-          engine,
-          signal,
-          inputChars: Math.min(text.length, conf.classifier.maxInputChars),
-        });
-        if (quote.fallback) {
+        // A greeting and a hard risk are already settled: a classifier can only raise them.
+        const settled = a.simple || a.risks.length > 0;
+        const skip = !explicit && settled && conf.fastPath.skipPaidClassifierForObviousTasks !== false;
+        const quote = skip
+          ? { skipped: 'classifier-not-needed' }
+          : await classifiers.quote(ctx, classifierConf, {
+            engine,
+            signal,
+            inputChars: Math.min(text.length, conf.classifier.maxInputChars),
+          });
+        if (quote.skipped) {
+          call = false;
+          voi = { reason: quote.skipped, reasons: [] };
+          reasonCodes.push(quote.skipped);
+        } else if (quote.fallback) {
           call = false;
           fallback = quote.fallback;
         } else {
-          voi = valueOfInformation(a, ev0, quote.estimate, evaluate, conf, objectives);
+          voi = valueOfInformation(a, ev0, quote.estimate, evaluate, conf, baseObjectives);
           call = voi.call;
           if (!call) reasonCodes.push('classifier-skipped-no-voi');
         }
@@ -619,6 +686,7 @@ export default function economist(pi, injected = {}) {
     }
     if (fallback) await rt.emit('model.classifier_fallback', { reason: fallback });
     const floor = floorOf(a);
+    const objectives = objectivesFor(baseObjectives, a.difficulty);
     let sel = ev.sel;
     let fast = null;
     const fastBlocked =
@@ -634,7 +702,8 @@ export default function economist(pi, injected = {}) {
     if (conf.fastPath.enabled && !fastBlocked) {
       fast = fastSet(ev.ranked.accepted, {
         floor,
-        margin: conf.fastPath.successMargin ?? 0.05,
+        // Economy is defined as the cheapest above the floor; a margin would overrule it.
+        margin: conf.policy === 'economy' ? 0 : (conf.fastPath.successMargin ?? 0.05),
         executionModels: conf.fastPath.executionModels ?? [],
       });
       const fastSel = fast ? selectAction(fast.set, selectOptions(a)) : null;
@@ -744,6 +813,24 @@ export default function economist(pi, injected = {}) {
       selected = switchPlan.selected;
       reasonCodes.push(switchPlan.reason);
     }
+    // The same conversation stays on its model unless the change clearly pays. The fast
+    // set is only a shortcut, so the current model is looked up among all actions.
+    if (stay && previous && !simulate && !activeEconomics && !lockRoleModel && !lockRoleEffort && conf.policy !== 'quality') {
+      const kept = promptHysteresis(
+        ev.ranked.accepted.filter((x) => x.pSuccess >= floor && (x.pSafe == null || x.pSafe >= (objectives.safetyThreshold ?? 0.9))),
+        selected,
+        {
+          currentModelId: previous,
+          promptsSinceSwitch: stay.promptsSinceSwitch ?? null,
+          harder: DIFFICULTIES.indexOf(a.difficulty) > DIFFICULTIES.indexOf(stay.difficulty ?? a.difficulty),
+          goodEnough: Boolean(fast),
+          utilityOf: (x) => actionUtility(conf.policy, x, objectives),
+          config: conf.routing.switch,
+        },
+      );
+      selected = kept.selected;
+      if (kept.reason) reasonCodes.push(kept.reason);
+    }
     const effortSource = forceEffort
       ? 'retry'
       : (conf.thinking?.mode ?? 'auto') === 'follow'
@@ -788,6 +875,7 @@ export default function economist(pi, injected = {}) {
       rolePreferenceResult: sel.rolePreferenceResult ?? 'automatic',
       roleEffortResult: sel.roleEffortResult ?? 'automatic',
       phase: fast ? 'fast' : 'normal',
+      why: whyOf(a, reasonCodes, sel),
       action: { model: selected.modelId, effort: selected.effort, version: selected.version, family: selected.family },
       pSuccess: selected.pSuccess,
       pSafe: selected.pSafe,
@@ -899,10 +987,23 @@ export default function economist(pi, injected = {}) {
     return { decision, model: selected.model, thinkingLevel: selected.effort, action: selected };
   };
   /**
+   * Without a configured classifier, the cheapest paid model of the pool does it: the
+   * same provider is about to receive the request anyway. The price ceiling still holds.
+   */
+  const defaultClassifier = (pool, conf, ctx) =>
+    conf.executor?.dataPolicy === 'deny' || typeof ctx.modelRegistry?.streamSimple !== 'function'
+      ? []
+      : pool
+          .filter((m) => m.health !== false && m.dataAllowed !== false && !m.local && !m.free && tokenEstimate(m) !== null)
+          .sort((x, y) => tokenEstimate(x) - tokenEstimate(y))
+          .slice(0, 1)
+          .map(modelKey);
+  /**
    * VOI for `hybrid` and `learned`: replay the ranking under every label the
    * classifier could return (all above the floor) and ask `shouldClassify`.
    */
-  const valueOfInformation = (a, ev0, price, evaluate, conf, objectives) => {
+  const valueOfInformation = (a, ev0, price, evaluate, conf, baseObjectives) => {
+    const objectives = objectivesFor(baseObjectives, a.difficulty);
     const first = ev0.sel.ranked[0] ?? null,
       second = ev0.sel.ranked[1] ?? null;
     const capsOf = (x) => x.features.requiredCapabilities.join(',');
@@ -920,9 +1021,10 @@ export default function economist(pi, injected = {}) {
       const run = evaluate(alt, price);
       const winner = run.sel.selected;
       const baseline = first ? run.ranked.accepted.find((x) => x.id === first.id) : null;
+      const worth = objectivesFor(baseObjectives, alt.difficulty);
       const gain = winner
-        ? actionUtility(conf.policy, winner, objectives) -
-          (baseline ? actionUtility(conf.policy, baseline, objectives) : 0)
+        ? actionUtility(conf.policy, winner, worth) -
+          (baseline ? actionUtility(conf.policy, baseline, worth) : 0)
         : 0;
       return {
         label,
@@ -947,6 +1049,7 @@ export default function economist(pi, injected = {}) {
   };
   pi.on('session_start', async (_e, ctx) => {
     await init(ctx);
+    readLocale(ctx);
     last = null;
     footerTui = null;
     // Config enablement alone does not select a virtual model. A fresh session
@@ -981,8 +1084,10 @@ export default function economist(pi, injected = {}) {
               .map(([, value]) => value).filter(Boolean).join(' · ');
             const selected = ctx.model?.provider === 'economist' && ctx.model.id === 'auto';
             const pair = selected
-              ? `AUTO ${last?.selectedModelId ?? 'aguardando pedido'} · esforço ${last?.selectedThinkingLevel ?? 'automático'}`
-              : `${ctx.model?.id ?? 'sem modelo'} · ${ctx.thinkingLevel ?? 'off'}`;
+              ? last
+                ? `AUTO ${last.selectedModelId} · ${say('footer.effort', { level: last.selectedThinkingLevel })}${last.why ? ` · ${say(`why.${last.why}`)}` : ''}`
+                : `AUTO ${say('footer.waiting')}`
+              : `${ctx.model?.id ?? say('footer.noModel')} · ${ctx.thinkingLevel ?? 'off'}`;
             const stats = ctx.sessionManager.getBranch()
               .filter((e) => e.type === 'message' && e.message?.role === 'assistant')
               .reduce((sum, e) => {
@@ -1059,6 +1164,19 @@ export default function economist(pi, injected = {}) {
       source: 'economist-budget-fallback',
       occurredAt: now(),
     });
+  });
+  pi.on('message_end', async (e, ctx) => {
+    const m = e.message;
+    if (m?.role !== 'assistant' || !m.provider || m.provider === 'economist') return;
+    await init(ctx);
+    if (m.stopReason === 'error') {
+      const model = physicalModels(ctx).find((x) => x.provider === m.provider && x.id === m.model);
+      await noteFailure(model ?? { provider: m.provider, id: m.model }, String(m.errorMessage ?? ''), ctx);
+    } else if (m.stopReason && m.stopReason !== 'aborted') {
+      // It answered, so whatever we knew about it is out of date.
+      await health.clear(m.provider);
+      await health.clear(`${m.provider}/${m.model}`);
+    }
   });
   /**
    * Verified outcomes only. Attributed to the last routed pair unless the event
@@ -1186,32 +1304,30 @@ export default function economist(pi, injected = {}) {
     thinkingLevels: [...THINKING_LEVELS],
     async route(request, ctx) {
       await init(ctx);
+      readLocale(ctx);
+      if (request.reason !== 'continuation') await health.load();
       const conf = rt.config.modelEconomist;
       const budget = remainingBudgets(conf, await rt.store.rows('model-calls'), economics.operations.rows, scopeOf(ctx));
       if (budget.remainingUsd === null || budget.remainingUsd <= 0) throw Error('Economist budget exhausted/unknown spend; no continuation dispatched');
-      const state = request.state ?? { phase: 'normal', retries: 0, escalations: 0 };
+      let state = request.state ?? { phase: 'normal', retries: 0, escalations: 0 };
+      // Any request that is not a retry means the previous one was answered: an old
+      // failure must not keep the rest of the conversation in recovery.
+      if (request.reason !== 'retry') state = { ...state, previousAttempt: null, retries: 0 };
       const sticky = request.failed ?? request.previous;
       const messages = request.messages ?? [];
-      const humanMessage = m => m.role === 'user' && m.economistEvidence !== true;
+      const humanMessage = humanFilter(ctx.sessionManager?.getBranch?.());
       const lastResponse = messages.findLastIndex(m => m.role === 'assistant');
       if (request.reason === 'user' && !messages.slice(lastResponse + 1).some(humanMessage))
         request = { ...request, reason: 'continuation' };
-      const messageText = (message) =>
-        typeof message?.content === 'string'
-          ? message.content
-          : (message?.content ?? [])
-              .filter((b) => b.type === 'text')
-              .map((b) => b.text)
-              .join('\n');
       const userTexts = messages
         .filter(humanMessage)
-        .map(messageText)
+        .map((m) => textOf(m.content))
         .filter((t) => t.trim());
       const latest = userTexts.at(-1) ?? '';
-      // Prompt and subagent re-check the current question against the recent
-      // conversation, so a short follow-up still sees the work already in progress.
+      // A follow-up ("go on", "fix it") is read with the recent conversation, so it still
+      // sees the work in progress. A request that stands alone is judged on its own.
       const text =
-        userTexts.length < 2 ? latest : `${userTexts.slice(-4, -1).join('\n').slice(-800)}\n${latest}`;
+        userTexts.length < 2 || !isFollowUp(latest) ? latest : `${userTexts.slice(-4, -1).join('\n').slice(-800)}\n${latest}`;
       const images = messages.some(
         (m) => Array.isArray(m.content) && m.content.some((c) => c.type === 'image'),
       );
@@ -1222,14 +1338,20 @@ export default function economist(pi, injected = {}) {
           ? messages[lastUser].content.filter((c) => c.type === 'image')
           : [];
       const latestImage = imageBlocks.length > 0 && lastUser > lastAssistant;
-      const contextTokens = economics.contextTokenEstimate ?? ctx.getContextUsage()?.tokens ?? Math.ceil(JSON.stringify(messages).length / 4);
+      // Pi counts from the provider's own usage; ours is an estimate for when it cannot.
+      const measured = ctx.getContextUsage?.()?.tokens;
+      const contextTokens = measured > 0 ? measured : (economics.contextTokenEstimate ?? messageTokens(messages));
       const scan = scanMessages(messages);
+      // A tool that failed before this request was already discussed; only a failure
+      // while working on it says something about the model in use.
+      if (request.reason === 'user') Object.assign(scan, { failureStreak: 0, last: scan.last && { ...scan.last, failed: false, type: scan.last.failed ? 'unknown' : scan.last.type } });
       const taskKey = `${scopeOf(ctx).sessionId}/${scopeOf(ctx).taskId}`;
       const failedGate = failedTasks.has(taskKey);
       const priorRisks = state.assessment?.risks ?? [];
       // Rules only: enough to build the state, find checkpoints and check a reused pair.
       const pre = assess(text, {
         images,
+        freshImage: latestImage,
         contextTokens,
         observationText: scan.last?.text ?? null,
         previousRisks: priorRisks,
@@ -1258,7 +1380,7 @@ export default function economist(pi, injected = {}) {
       };
       const feasEnv = {
         // A pair already routed (or rescued) may sit outside the live scope; it only has to exist.
-        available: physicalModels(ctx).map(modelKey),
+        available: physicalModels(ctx).filter((m) => !downReason(m)).map(modelKey),
         executorPolicy: conf.executor?.dataPolicy ?? 'allow',
         strictTools: conf.strictToolCompatibility === true,
       };
@@ -1289,6 +1411,7 @@ export default function economist(pi, injected = {}) {
           estimatedTotalCostUsd: null,
           finalOutcome: null,
           reasonCodes,
+          why: state.why ?? null,
         };
         last = decision;
         footerTui?.requestRender();
@@ -1319,6 +1442,9 @@ export default function economist(pi, injected = {}) {
       if (request.reason === 'retry') {
         const retries = (state.retries ?? 0) + 1;
         const errorMessage = request.failed?.message?.errorMessage ?? '';
+        const down = sticky?.model ? await noteFailure(sticky.model, errorMessage, ctx) : null;
+        if (down)
+          feasEnv.available = feasEnv.available.filter((id) => id !== modelKey(sticky.model));
         const category = failureClass(errorMessage);
         await rt.emit('model.retry', { category, retries, maxRetries: conf.maxRetries });
         if (category === 'policy')
@@ -1343,12 +1469,14 @@ export default function economist(pi, injected = {}) {
           return stick(carried(nextExtra), { feasibility: sameFeas, reasonCodes: ['retry-server-same-pair'] });
         const pool = candidates(ctx);
         const failedModel = pool.find((m) => modelKey(m) === failedId) ?? sticky?.model ?? null;
-        if (category === 'server') {
+        if (category === 'server' || down === 'credit' || down === 'offline') {
           const provider = failedModel?.provider;
           options = {
             restrictModels: new Set(pool.filter((m) => m.provider !== provider).map(modelKey)),
-            forceEffort: failedLevel,
-            extraReasonCodes: ['retry-server', 'provider-fallback'],
+            // An overloaded provider says nothing about the effort; without the provider,
+            // the replacement is chosen as a new decision.
+            ...(down ? {} : { forceEffort: failedLevel }),
+            extraReasonCodes: [`retry-${down ?? category}`, 'provider-fallback'],
           };
         } else if (category === 'context') {
           const window = failedModel?.contextWindow;
@@ -1394,12 +1522,19 @@ export default function economist(pi, injected = {}) {
         failedGate &&
         (state.escalations ?? 0) < conf.fastPath.maxEscalations;
       let feasibility = null;
+      // Within one request the model stays. It changes only when it can no longer serve,
+      // when a verified gate rejected the work, or once after repeated tool failures.
+      let climb = null;
       if (request.reason === 'continuation' && sticky && !escalate) {
-        if (cps.length === 0) {
-          feasibility = validateFeasibility(pairOf(sticky), need, feasEnv);
-          if (feasibility.ok) return stick(carried(), { feasibility, reasonCodes: ['sticky'] });
-          options.extraReasonCodes = [...(options.extraReasonCodes ?? []), 'sticky-infeasible'];
-        } else options.extraReasonCodes = [...(options.extraReasonCodes ?? []), 'checkpoint'];
+        feasibility = validateFeasibility(pairOf(sticky), need, feasEnv);
+        if (feasibility.ok) {
+          const pool = candidates(ctx);
+          const tier = pool.find((m) => modelKey(m) === modelKey(sticky.model))?.tier ?? 1;
+          if (scan.failureStreak >= TOOL_FAILURE_LIMIT && !state.climbed && pool.some((m) => m.tier > tier && m.health !== false))
+            climb = { forceTier: tier + 1, extraReasonCodes: ['tool-failures'] };
+          else return stick(carried(), { feasibility, reasonCodes: ['sticky'] });
+        }
+        options = { ...options, ...(climb ?? { extraReasonCodes: ['sticky-infeasible'] }) };
       }
       // A /model away from economist/auto ends the session pin. Pi records that as a
       // model_change after the virtual-model state that stored the pin. Coming back
@@ -1439,7 +1574,7 @@ export default function economist(pi, injected = {}) {
             return {
               model: pinned,
               thinkingLevel: state.sessionChoice.thinkingLevel,
-              state: request.state,
+              state,
             };
           options.extraReasonCodes = [...(options.extraReasonCodes ?? []), 'session-pin-infeasible'];
         }
@@ -1448,8 +1583,12 @@ export default function economist(pi, injected = {}) {
       try {
         result = await decide(text, ctx, {
           images,
+          freshImage: latestImage,
           imageBlocks,
           contextTokens,
+          stay: request.reason === 'user' && sticky && !released
+            ? { difficulty: state.assessment?.difficulty, promptsSinceSwitch: state.promptsSinceSwitch ?? null }
+            : null,
           scan,
           routingState,
           priorRisks,
@@ -1470,6 +1609,8 @@ export default function economist(pi, injected = {}) {
             : (options.forceTier ?? null),
         });
       } catch (error) {
+        // Nothing stronger can take this request: carry on with the model that can.
+        if (climb) return stick(carried({ climbed: true }), { feasibility, reasonCodes: ['sticky', 'no-stronger-model'] });
         if (error?.code === 'context-overflow') {
           await rt.emit('model.context_overflow', {
             contextTokens: options.contextTokens ?? contextTokens,
@@ -1483,6 +1624,14 @@ export default function economist(pi, injected = {}) {
         failedTasks.delete(taskKey);
         await rt.emit('model.escalated', { decisionId: result.decision.id });
       }
+      const previousId = sticky ? modelKey(sticky.model) : null;
+      const changed = previousId !== null && previousId !== result.decision.selectedModelId;
+      if (changed && previousId !== 'economist/auto')
+        ctx.ui?.notify?.(
+          say('notice.modelChanged', { from: previousId, to: result.decision.selectedModelId, why: say(`why.${result.decision.why}`) }),
+          'info',
+        );
+      const sinceSwitch = changed ? 0 : (state.promptsSinceSwitch ?? null);
       return {
         model: result.model,
         // Effort is routed with the model. `follow` returns the user's own level
@@ -1498,7 +1647,10 @@ export default function economist(pi, injected = {}) {
           retries: request.reason === 'retry' ? nextExtra.retries : 0,
           triedPairs: request.reason === 'retry' ? nextExtra.triedPairs : [],
           qualityFailures: request.reason === 'retry' ? nextExtra.qualityFailures : {},
-          previousAttempt: request.reason === 'retry' ? nextExtra.previousAttempt : (state.previousAttempt ?? null),
+          previousAttempt: request.reason === 'retry' ? nextExtra.previousAttempt : null,
+          why: result.decision.why,
+          climbed: climb !== null || (request.reason !== 'user' && state.climbed === true),
+          promptsSinceSwitch: sinceSwitch !== null && !changed && request.reason === 'user' ? sinceSwitch + 1 : sinceSwitch,
           lastPair: actionId(result.decision.selectedModelId, result.thinkingLevel),
           escalations: escalate
             ? (state.escalations ?? 0) + 1
@@ -1608,7 +1760,9 @@ export default function economist(pi, injected = {}) {
       const id = specId(c) ?? String(c);
       const tier = typeof c === 'object' && c ? (c.tier ?? i + 1) : i + 1;
       const tools = typeof c === 'object' && c ? c.tools === true : false;
-      const live = physicalModels(ctx).some((m) => modelKey(m) === id);
+      const model = physicalModels(ctx).find((m) => modelKey(m) === id);
+      const live = Boolean(model);
+      const unpriced = live && tokenEstimate({ ...model, local: c?.local === true, free: servedFree(model, c) }) === null;
       const inScope = !scope.strict || scope.ids.has(id);
       return {
         value: id,
@@ -1619,6 +1773,8 @@ export default function economist(pi, injected = {}) {
           `tier ${tier}`,
           tools ? 'tools' : 'no tools',
           live ? null : 'not authenticated',
+          unpriced ? 'no published price: used only when nothing else fits' : null,
+          live && downReason(model) ? `out of use: ${downReason(model)}` : null,
           inScope ? null : 'outside /scoped-models',
         ]
           .filter(Boolean)
@@ -1648,6 +1804,8 @@ export default function economist(pi, injected = {}) {
       'off-policy': { hint: 'FILE.jsonl', description: 'offline IPS/SNIPS from logged action probabilities', args: [{ hint: 'file' }] },
       on: { hint: '', description: 'enable routing and switch to economist/auto' },
       off: { hint: '', description: 'stop routing and restore your manual model' },
+      'context-limit': { hint: 'TOKENS', description: 'context size that triggers the cost warning; 0 turns it off', args: [{ values: ['0', '100000', '180000', '250000', '400000'], hint: 'tokens' }] },
+      providers: { hint: '[reset]', description: 'providers taken out of use after an error', args: [{ values: [{ value: 'reset', description: 'allow them again' }], hint: 'reset' }] },
       setup: {
         hint: '[--global]',
         description: 'guided setup from your authenticated models',
@@ -1789,6 +1947,7 @@ export default function economist(pi, injected = {}) {
     const sorted = [...priced].sort((a, b) => a.cost - b.cost);
     // One rung per model (capped at 5, never below 2), so a three-model scope is a
     // real ladder [1,2,3] instead of [1,1,2] that cannot serve routine work.
+    const known = (m) => (servedFree(m.model) ? LOCAL_TIER : familyTier(m.value));
     const tiers = Math.min(5, Math.max(2, sorted.length));
     const step = Math.max(1, sorted.length);
     return sorted
@@ -1798,12 +1957,13 @@ export default function economist(pi, injected = {}) {
         // routine work routes, and risky work names the missing capability instead of
         // failing silently.
         tier:
-          sorted.length === 1
+          known(m) ??
+          (sorted.length === 1
             ? 2
-            : Math.min(tiers, 1 + Math.floor((i * tiers) / step)),
+            : Math.min(tiers, 1 + Math.floor((i * tiers) / step))),
         tools: true,
       }))
-      .concat(unpriced.map((m) => ({ id: m.value, tier: Math.min(5, tiers + 1), tools: true })));
+      .concat(unpriced.map((m) => ({ id: m.value, tier: known(m) ?? Math.min(5, tiers + 1), tools: true })));
   };
   /** Cadences that choose again on each user prompt also refresh who may be chosen. */
   const refreshesScopeEachPrompt = () => {
@@ -1855,6 +2015,8 @@ export default function economist(pi, injected = {}) {
       ...(value !== 'advisory' && current.control === 'advisory' && current.preset !== 'adaptive' && current.rollout.stage === 'observe'
         ? { rollout: { stage: 'active' } } : {}) };
     if (id === 'rollout' && STAGES.includes(value)) return { rollout: { stage: value }, configVersion: 2 };
+    if (id === 'context-limit' && /^\d{1,8}$/.test(String(value)) && Number(value) <= 10_000_000)
+      return { context: { compaction: { costLimitTokens: Number(value) } } };
     if (id === 'context-enabled' && ['on', 'off'].includes(value)) return { context: { enabled: value === 'on' } };
     if (id === 'retrieval-budget' && [1024, 2048, 4096, 8192].includes(Number(value))) return { context: { retrieval: { budgetTokens: Number(value) } } };
     if (id === 'algorithm' && ['expected-cost', 'cascade', 'bandit'].includes(value)) return { adaptive: { algorithm: value } };
@@ -1882,7 +2044,7 @@ export default function economist(pi, injected = {}) {
    * file with the value the panel showed, whatever order the user edited in; the panel
    * itself already shows the preset's consequences (see `onDraftChange` below).
    */
-  const PANEL_V2_FIELDS = ['contextEnabled', 'retrievalBudget', 'privacyExecutor', 'privacyClassifier', 'privacyTelemetry', 'rollout', 'algorithm', 'bandit', 'delegation'];
+  const PANEL_V2_FIELDS = ['contextLimit', 'contextEnabled', 'retrievalBudget', 'privacyExecutor', 'privacyClassifier', 'privacyTelemetry', 'rollout', 'algorithm', 'bandit', 'delegation'];
   const PANEL_V1_FIELDS = ['cadence', 'mode', 'policy', 'thinking', 'ceiling', 'fixed', 'scope'];
   const panelPatch = (values, from, conf, FIELDS) => {
     let next = structuredClone(conf);
@@ -1958,7 +2120,10 @@ export default function economist(pi, injected = {}) {
   };
   const runPanels = async (ctx, { conf, locked, FIELDS, copy, projectRoot, trusted, savedLocale, scope }) => {
     let saved = copy(conf);
-    let base = panelValues(saved, savedLocale);
+    /** Where Ctrl+S writes; the "Save to" row changes it. */
+    let target = await rt.settingsHome('modelEconomist');
+    let writtenTo = target === 'global' ? rt.globalConfigFile : rt.configFile;
+    let base = panelValues(saved, savedLocale, target);
     let locale = savedLocale;
     const t = (key, values) => translate(locale, key, values);
     const signals = [ctx.signal, economics.lifetime?.signal].filter(Boolean);
@@ -1990,11 +2155,19 @@ export default function economist(pi, injected = {}) {
       const locks = {};
       if (Object.hasOwn(locked, 'enabled')) locks.enabled = global;
       for (const id of PANEL_V1_FIELDS) if (Object.hasOwn(locked, FIELDS[id].lock)) locks[id] = global;
-      if (!trusted) locks.language = translate(l, 'panel.source.untrusted');
+      if (!trusted) locks.language = locks.saveTo = translate(l, 'panel.source.untrusted');
       return locks;
     };
-    const fields = (l) => economistFields(l, { enums, values: base, locks: locksFor(l) });
-    const overrides = (l) => ({ saved: translate(l, 'panel.saved', { path: rt.configFile }) });
+    // Learning rows do nothing before enough verified outcomes. They still show when one
+    // was changed, so it can be changed back here.
+    const experimental =
+      economics.outcomes.filter((o) => o.verified).length >= (conf.adaptive?.minSamples ?? 30) ||
+      ['rollout', 'algorithm', 'bandit', 'delegation'].some((id) =>
+        panelValues(saved, savedLocale)[id] !== panelValues(defaults.modelEconomist, savedLocale)[id]);
+    const fields = (l, section = 'basic') => economistFields(l, { enums, values: base, locks: locksFor(l), section, experimental });
+    const overrides = (l) => ({
+      saved: translate(l, 'panel.saved', { path: target === 'global' ? rt.globalConfigFile : rt.configFile }),
+    });
     const scopeLine = (l) => translate(l, 'panel.scope', {
       enabled: translate(l, saved.enabled ? 'value.on' : 'value.off'),
       mode: saved.mode,
@@ -2007,6 +2180,7 @@ export default function economist(pi, injected = {}) {
       return [
         { id: 'pool', label: tl('row.pool'), description: tl('desc.pool', { count: scope.active ? scope.rows.length : physicalModels(ctx).length }),
           hint: tl('value.pool', { count: candidates(ctx).length }), closeWith: true },
+        { id: 'advanced', label: tl('row.advanced'), description: tl('desc.advanced'), closeWith: true },
         { id: 'economics', label: tl('row.economics'), description: tl('desc.economics'), hint: saved.rollout?.stage ?? 'observe',
           closeWith: true, requiresSaved: false },
         { id: 'explain', label: tl('row.explain'), description: tl('desc.explain'),
@@ -2077,9 +2251,17 @@ export default function economist(pi, injected = {}) {
         // An Esc that landed while the model switch was pending cancels the save before
         // anything is written; the catch below puts the previous model back.
         operationSignal.throwIfAborted();
-        if (newLocale) next.locale = newLocale;
-        else delete next.locale;
-        path = await rt.save('modelEconomist', next, { signal: operationSignal });
+        delete next.locale;
+        // Only what changed is written, so later defaults still reach the user. A file in
+        // the old format is rewritten whole: its missing keys mean something else there.
+        const patch = before.migration
+          ? next
+          : changedOnly(target === 'global' && base.saveTo !== 'global' ? defaults.modelEconomist : before, next);
+        delete patch.locked;
+        if (newLocale && target === 'project') patch.locale = newLocale;
+        if (Object.keys(patch).length)
+          path = writtenTo = await rt.save('modelEconomist', patch, { global: target === 'global', signal: operationSignal });
+        if (newLocale && target === 'global') path = await rt.save('modelEconomist', { locale: newLocale }, { signal: operationSignal });
       } catch (error) {
         manualModel = manualBefore;
         if (modelToSet && currentModel) {
@@ -2100,10 +2282,14 @@ export default function economist(pi, injected = {}) {
       const localeWriteTrusted = Boolean(projectRoot && rt.root === projectRoot && ctx.isProjectTrusted?.());
       if (localeChanged && (!trusted || !localeWriteTrusted)) throw Error(t('language.saveTrusted'));
       const next = panelPatch(values, base, saved, FIELDS);
-      if (localeChanged || JSON.stringify(next) !== JSON.stringify(saved))
+      target = values.saveTo;
+      const moved = target !== base.saveTo;
+      if (localeChanged || moved || JSON.stringify(next) !== JSON.stringify(saved))
         await commit(next, operationSignal, { locale: localeChanged ? values.language : undefined });
       record(fields(locale), values, base);
-      base = copy(values);
+      base = panelValues(saved, values.language, target);
+      if (moved && target === 'global' && (await rt.settingsHome('modelEconomist')) === 'project')
+        ctx.ui.notify(t('notice.projectOverrides'), 'info');
       livePanel?.relabel({ scope: scopeLine(locale) });
     };
     /** Preset/control consequences, the enabling notice and the live language preview. */
@@ -2116,21 +2302,26 @@ export default function economist(pi, injected = {}) {
     };
     const derive = (draft, id) => {
       const prior = panelPatch({ ...draft, [id]: seen[id] }, base, saved, FIELDS);
-      return panelValues(merge(prior, v2Patch(PANEL_COMMANDS[id], draft[id], prior)), draft.language);
+      return panelValues(merge(prior, v2Patch(PANEL_COMMANDS[id], draft[id], prior)), draft.language, draft.saveTo);
     };
     const cascade = (panel, draft, id) => {
       const derived = derive(draft, id);
       for (const field of panel.session.fields)
-        if (!['language', 'enabled', 'preset', 'control'].includes(field.id) && JSON.stringify(derived[field.id]) !== JSON.stringify(draft[field.id]))
+        if (!['language', 'saveTo', 'enabled', 'preset', 'control'].includes(field.id) && JSON.stringify(derived[field.id]) !== JSON.stringify(draft[field.id]))
           setDraftValue(panel.session, field.id, derived[field.id]);
     };
     const onDraftChange = (draft, { reason }, panel) => {
       if (reason === 'discard') {
-        if (locale !== base.language) relocalize(panel, base.language);
+        target = base.saveTo;
+        relocalize(panel, base.language);
         seen = pick(panel.session.draft);
         return;
       }
       if (draft.language !== seen.language) relocalize(panel, draft.language);
+      if (draft.saveTo !== target) {
+        target = draft.saveTo;
+        panel.setLocale(locale, overrides(locale));
+      }
       const choice = (id, value) => panel.session.fields.find((f) => f.id === id)?.choices?.find((c) => c.id === value)?.label ?? value;
       if (draft.preset !== seen.preset) {
         cascade(panel, draft, 'preset');
@@ -2149,7 +2340,7 @@ export default function economist(pi, injected = {}) {
     };
     const reconcileMain = async () => {
       saved = copy(rt.config.modelEconomist);
-      base = panelValues(saved, loadProjectLocale(rt.root, trusted).locale);
+      base = panelValues(saved, loadProjectLocale(rt.root, trusted).locale, target);
       return copy(base);
     };
     const view = (title, lines) => openTextView(ui, { title, lines: lines.filter((line) => String(line).trim()), locale, signal });
@@ -2207,6 +2398,17 @@ export default function economist(pi, injected = {}) {
         reconcile,
       }));
     };
+    const openAdvanced = async () => {
+      const session = new SettingsSession(fields(locale, 'advanced'), base, { locale });
+      const persist = async (values, operationSignal) => {
+        operationSignal.throwIfAborted();
+        const next = panelPatch(values, base, saved, FIELDS);
+        if (JSON.stringify(next) !== JSON.stringify(saved)) await commit(next, operationSignal);
+        record(fields(locale, 'advanced'), values, base);
+        base = panelValues(saved, base.language, target);
+      };
+      await openPiSettings(ui, common(session, { title: t('panel.advanced'), scope: scopeLine(locale), persist, reconcile: reconcileMain }));
+    };
     const openSimulate = async () => {
       const { session, ...screen } = simulationScreen(locale, {
         run: async (text, operationSignal) => {
@@ -2236,6 +2438,7 @@ export default function economist(pi, injected = {}) {
       carry = JSON.stringify(session.draft) !== JSON.stringify(base) ? session.draft : undefined;
       if (result.status !== 'succeeded' || !result.action || signal.aborted) break;
       if (result.action === 'pool') await openPool();
+      else if (result.action === 'advanced') await openAdvanced();
       else if (result.action === 'simulate') await openSimulate();
       else if (result.action === 'economics') {
         const report = economics.observer.report(economics.outcomes);
@@ -2253,7 +2456,7 @@ export default function economist(pi, injected = {}) {
     return output(
       ctx,
       changes.length
-        ? `${t('summary.changed', { count: changes.length })}\n${changes.map((c) => `· ${c}`).join('\n')}\n${t('summary.savedAt', { path: rt.configFile })}`
+        ? `${t('summary.changed', { count: changes.length })}\n${changes.map((c) => `· ${c}`).join('\n')}\n${t('summary.savedAt', { path: writtenTo })}`
         : t('summary.none'),
     );
   };
@@ -2267,7 +2470,7 @@ export default function economist(pi, injected = {}) {
       const [action = '', ...rest] = argv;
       const conf = rt.config.modelEconomist;
       const locked = rt.config.locked?.modelEconomist ?? {};
-      const useGlobal = rest.includes('--global');
+      const useGlobal = rest.includes('--global') || (await rt.settingsHome('modelEconomist')) === 'global';
       const persist = (patch) => rt.save('modelEconomist', patch, { global: useGlobal });
       if (action === 'migrate') {
         if (!rest.some(v => ['--preview', '--write'].includes(v)) || rest.includes('--preview') && rest.includes('--write')) throw Error('Usage: /economist migrate --preview|--write');
@@ -2286,11 +2489,22 @@ export default function economist(pi, injected = {}) {
         }, signal, { cancelHint: operationHint(ctx) });
         signal.throwIfAborted(); return output(ctx, report);
       }
-      if (['preset', 'control', 'rollout', 'context-enabled', 'retrieval-budget', 'algorithm', 'bandit', 'privacy', 'privacy-classifier', 'privacy-telemetry', 'delegation'].includes(action)) {
+      if (['preset', 'control', 'rollout', 'context-limit', 'context-enabled', 'retrieval-budget', 'algorithm', 'bandit', 'privacy', 'privacy-classifier', 'privacy-telemetry', 'delegation'].includes(action)) {
         const patch = v2Patch(action, rest[0], conf);
         await validateActivation(merge(conf, patch));
         const written = await persist(patch);
         return output(ctx, `${action} → ${rest[0]} · ${written}`);
+      }
+      if (action === 'providers') {
+        if (rest[0] === 'reset') {
+          await health.clear();
+          return output(ctx, say('providers.reset'));
+        }
+        if (rest.length) throw Error('Usage: /economist providers [reset]');
+        const rows = health.blocked();
+        return output(ctx, rows.length
+          ? rows.map((r) => say('providers.row', { target: r.provider, reason: say(`providers.reason.${r.reason}`), time: new Date(r.until).toLocaleTimeString() })).join('\n')
+          : say('providers.none'));
       }
       if (action === 'capabilities') return output(ctx, economics.capabilities.capabilities);
       if (action === 'metrics') return output(ctx, economicsLines(economics.observer.report(prepareOutcomes(await rt.store.rows('outcomes'))),

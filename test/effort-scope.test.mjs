@@ -338,7 +338,11 @@ test('the dashboard reflects live config and the pool helpers stay pure', () => 
     modes: ['rules', 'hybrid'], policies: ['balanced'], thinking: ['auto', 'follow', 'fixed'],
     levels, scopes: ['scoped', 'all'], stages: ['observe'],
   };
-  const fields = economistFields('en', { enums, values });
+  const basic = economistFields('en', { enums, values });
+  assert.ok(basic.length <= 11, 'the first screen stays short');
+  for (const id of ['rollout', 'algorithm', 'bandit', 'delegation'])
+    assert.ok(!economistFields('en', { enums, values, section: 'advanced' }).some((f) => f.id === id), `${id} waits for evidence`);
+  const fields = [...basic, ...economistFields('en', { enums, values, section: 'advanced', experimental: true })];
   const byId = Object.fromEntries(fields.map((f) => [f.id, f]));
   for (const [id, value] of Object.entries(values)) {
     const field = byId[id];

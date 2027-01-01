@@ -61,8 +61,8 @@ test('vendored copy carries no design-system tokens, palette or fixed colors', a
 test('package ships the vendored adapter and pins the host range it was verified against', async () => {
   const pkg = JSON.parse(await readFile(new URL('package.json', root), 'utf8'));
   assert.ok(pkg.files.includes('vendor/'), 'the adapter ships with the extension');
-  assert.equal(pkg.peerDependencies['@earendil-works/pi-tui'], '>=1.5.2 <1.7.0');
-  assert.equal(pkg.peerDependencies['@earendil-works/pi-coding-agent'], '>=1.5.2 <1.7.0');
+  assert.equal(pkg.peerDependencies['@earendil-works/pi-tui'], '>=1.5.2 <1.13.0');
+  assert.equal(pkg.peerDependencies['@earendil-works/pi-coding-agent'], '>=1.5.2 <1.13.0');
   assert.equal(pkg.devDependencies['@earendil-works/pi-tui'], '1.6.0');
   assert.ok(!('string-width' in (pkg.dependencies ?? {})));
   const notice = await readFile(new URL('vendor/THIRD_PARTY_NOTICES.md', root), 'utf8');

@@ -64,7 +64,7 @@ test('defaults: money and waiting are separate, floors per difficulty, latencyWe
   assert.equal(c.objectives.latencyValueUsdPerSecond, 0.01);
   assert.deepEqual(c.objectives.qualityFloor, { trivial: 0.45, simple: 0.55, moderate: 0.7, complex: 0.8, critical: 0.88 });
   assert.equal(c.objectives.safetyThreshold, 0.9);
-  assert.equal(c.objectives.balanced.successTie, 0.02);
+  assert.deepEqual(c.objectives.difficultyValue, { trivial: 0.1, simple: 0.25, moderate: 0.5, complex: 4, critical: 8 });
   assert.equal(c.latencyWeight, undefined);
   assert.equal(c.explorationEvery, undefined, 'the every-20-rows exploration rule is gone');
   assert.deepEqual(
@@ -94,7 +94,7 @@ test('four policies read pSuccess, money and p95 as separate quantities', () => 
   assert.equal(pick('economy'), 'B', 'cheapest above the floor; D is under it');
   assert.equal(pick('quality'), 'A', 'highest pSuccess');
   assert.equal(pick('latency'), 'C', 'lowest p95 above the floor');
-  assert.equal(pick('balanced'), 'A2', 'within successTie of q*, the cheaper cost+wait');
+  assert.equal(pick('balanced'), 'A2', 'best success value minus cost and wait');
   const u = (policy) => D.utility(policy, { pSuccess: 0.9, costUsd: 0.1, p95Ms: 2000 }, c.objectives);
   assert.ok(Math.abs(u('economy') - 0.8) < 1e-9);
   assert.ok(Math.abs(u('balanced') - 0.78) < 1e-9);
@@ -196,12 +196,17 @@ test('retry causes are classified in a fixed order', () => {
 
 /* ------------------------------ phase 2 ------------------------------ */
 
-test('cold start pSuccess comes from the tier, capped at 0.97, independent of effort', () => {
+test('cold start pSuccess comes from the tier, and an effort below the expected one lowers it', () => {
   assert.deepEqual([1, 2, 3, 4, 5].map(D.tierPrior), [0.62, 0.74, 0.84, 0.88, 0.91]);
   assert.equal(D.tierPrior(9), 0.97);
   const a = assess('adicione testes no parser');
   const r = D.rankActions([model('m', 2, 1)], a, c);
-  assert.ok(r.accepted.every((x) => Math.abs(x.pSuccess - 0.74) < 1e-9));
+  const p = Object.fromEntries(r.accepted.map((x) => [x.effort, x.pSuccess]));
+  assert.ok(Math.abs(p.medium - 0.74) < 1e-9, 'moderate work expects medium');
+  assert.equal(p.high, p.medium, 'extra effort earns nothing without evidence');
+  assert.ok(p.off < p.low && p.low < p.medium, 'less effort than expected costs probability');
+  const fixed = D.rankActions([model('m', 2, 1)], a, { ...c, thinking: { ...c.thinking, mode: 'fixed', fixed: 'off' } });
+  assert.ok(Math.abs(fixed.accepted[0].pSuccess - 0.74) < 1e-9, 'a level the user fixed is not second-guessed');
 });
 
 test('pSafe stays null below 20 risky samples and gates actions above it', () => {
@@ -365,9 +370,10 @@ test('expected retries and recovery come from the next action on the ladder', ()
   const r = D.rankActions([model('m', 2, 1)], a, c);
   const low = r.accepted.find((x) => x.effort === 'low');
   assert.equal(low.recoverySource, 'next-action');
-  assert.ok(Math.abs(low.expectedRetries - 0.26 / 0.74) < 1e-9);
+  const pFail = 0.26 * 1.15;
+  assert.ok(Math.abs(low.expectedRetries - pFail / (1 - pFail)) < 1e-9);
   const next = r.accepted.find((x) => x.effort === 'medium');
-  assert.ok(Math.abs(low.expectedRecoveryCostUsd - 0.26 * next.baseCostUsd) < 1e-12);
+  assert.ok(Math.abs(low.expectedRecoveryCostUsd - pFail * next.baseCostUsd) < 1e-12);
   assert.ok(Math.abs(low.predictedCostUsd - (low.baseCostUsd + low.expectedRecoveryCostUsd)) < 1e-12);
 });
 
@@ -666,7 +672,7 @@ test('jev mode classifies every eligible request, greetings and hard risk includ
   await f.pi.virtual.route(user('oi'), f.ctx);
   assert.equal(calls, 2, 'hybrid skips a greeting whose label cannot change the winner');
   await f.command('economist', 'json');
-  assert.match(f.notifications.at(-1), /classifier-skipped-no-voi|classifierCalled: false/);
+  assert.match(f.notifications.at(-1), /classifier-not-needed/);
 });
 
 test('manual mode validates the chosen pair and names the fix command', async (t) => {
@@ -717,7 +723,7 @@ test('retry by cause: network same pair, server then provider, context, policy, 
   assert.ok(q3.model.tier > first.model.tier || q3.model.id !== first.model.id, 'then the next tier');
 });
 
-test('continuation re-validates the sticky pair; a checkpoint forces a full decision', async (t) => {
+test('continuation keeps the pair through one tool failure and climbs once after three', async (t) => {
   const { f } = await fixture(t);
   const first = await f.pi.virtual.route(user('adicione testes no parser'), f.ctx);
   const sticky = await f.pi.virtual.route(
@@ -740,10 +746,21 @@ test('continuation re-validates the sticky pair; a checkpoint forces a full deci
     },
     f.ctx,
   );
-  assert.ok(withFailure.model);
-  await f.command('economist', 'json');
-  assert.match(f.notifications.at(-1), /checkpoint/);
-  assert.match(f.notifications.at(-1), /test_rejected/);
+  assert.equal(withFailure.model.id, first.model.id, 'a failing test is part of the work, not a reason to change models');
+  const broken = (state, previous) => ({
+    reason: 'continuation',
+    previous,
+    state,
+    messages: [
+      { role: 'user', content: 'adicione testes no parser' },
+      ...[1, 2, 3].map((i) => ({ role: 'toolResult', toolCallId: `${i}`, toolName: 'bash', isError: true, details: { exitCode: 1 }, content: [{ type: 'text', text: 'failed' }] })),
+    ],
+  });
+  const weak = { model: f.ctx.modelRegistry.find('p', 'cheap'), thinkingLevel: 'low' };
+  const climbed = await f.pi.virtual.route(broken(first.state, weak), f.ctx);
+  assert.notEqual(climbed.model.id, 'cheap', 'three failures in a row justify a stronger model');
+  const again = await f.pi.virtual.route(broken(climbed.state, climbed), f.ctx);
+  assert.equal(again.model.id, climbed.model.id, 'and only once per request');
 });
 
 test('simulate accepts --floor and rejects an override outside (0,1]', async (t) => {
