@@ -23,7 +23,7 @@ export function effectiveCost({ input, outputTokens = null, reasoningTokens = 0,
 export function providerEconomics(model = {}) {
   const p = model.cost ?? {};
   const number = v => known(v) ? v : null;
-  const free = model.local === true;
+  const free = model.local === true || model.free === true;
   const unusable = !free && p.input === 0 && p.output === 0;
   return {
     adapterVersion: 2, provider: model.provider ?? null, contract: model.cacheEconomics ?? providerContract(model, model.cacheRequest),

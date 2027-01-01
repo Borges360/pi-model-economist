@@ -80,7 +80,7 @@ test('the panel stages changes until Ctrl+S and stays open after saving', async 
   assert.match(first, /↑↓ navigate · Enter edit\/open · Ctrl\+S save/);
 
   await choose(panel, 'mode', 'rules');
-  await choose(panel, 'policy', 'economy');
+  await choose(panel, 'contextLimit', '250000');
   await choose(panel, 'thinking', 'follow');
   await choose(panel, 'ceiling', 'xhigh');
   await choose(panel, 'cadence', 'session');
@@ -91,7 +91,7 @@ test('the panel stages changes until Ctrl+S and stays open after saving', async 
   await press(panel, KEY.ctrlS);
   const file = (await saved(dir)).modelEconomist;
   assert.equal(file.mode, 'rules');
-  assert.equal(file.policy, 'economy');
+  assert.equal(file.context.compaction.costLimitTokens, 250000);
   assert.equal(file.thinking.mode, 'follow');
   assert.equal(file.thinking.ceiling, 'xhigh');
   assert.equal(file.cadence, 'session');
@@ -302,14 +302,14 @@ test('Esc in an editor returns without applying; root Esc warns and a second Esc
   const panel = screen.component;
   await choose(panel, 'mode', 'rules');
   const before = (await saved(dir)).modelEconomist;
-  const policy = panel.controller.session.draft.policy;
+  const thinking = panel.controller.session.draft.thinking;
 
-  await focus(panel, 'policy');
+  await focus(panel, 'thinking');
   await press(panel, KEY.enter, KEY.down);
   assert.ok(panel.controller.session.editing, 'the choice list is open');
   await press(panel, KEY.esc);
   assert.equal(panel.controller.session.editing, undefined, 'Esc closed the list');
-  assert.equal(panel.controller.session.draft.policy, policy, 'the incomplete edit was not applied');
+  assert.equal(panel.controller.session.draft.thinking, thinking, 'the incomplete edit was not applied');
   assert.equal(screen.closed, false);
 
   await press(panel, KEY.esc);
@@ -331,12 +331,12 @@ test('the simulation waits for a saved draft and then routes a request for free'
   );
   const running = f.command('economist', '');
   const main = (await waitForScreen(screens)).component;
-  await choose(main, 'policy', 'quality');
+  await choose(main, 'preset', 'quality');
   await focus(main, 'simulate');
   await press(main, KEY.enter);
   assert.equal(screens.screens.length, 1, 'simulation never evaluates an unsaved draft');
   assert.match(view(main, 120), /Save \(Ctrl\+S\) or discard your changes/);
-  await choose(main, 'policy', 'balanced');
+  await choose(main, 'preset', 'custom');
 
   await focus(main, 'simulate');
   await press(main, KEY.enter);

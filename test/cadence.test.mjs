@@ -162,12 +162,12 @@ test('the footer shows one AUTO pair, never the repeated virtual medium', async 
   await f.pi.virtual.route({ ...prompt('continue', routed.state), reason: 'continuation', previous: routed }, f.ctx);
   assert.equal(renders, 2, 'a sticky continuation also redraws the footer');
   const line = footer.render(120)[0];
-  assert.match(line, /AUTO fake\/strong · esforço minimal/);
+  assert.match(line, /AUTO fake\/strong · effort high · sensitive task/, 'the footer says which pair and why');
   assert.doesNotMatch(line, /medium/, 'the virtual medium must not leak into the footer');
   assert.doesNotMatch(line, /should-not-leak/, 'economist status is not re-shown beside AUTO');
   assert.equal(line.split('AUTO').length - 1, 1, 'one AUTO label only');
   const narrow = footer.render(40);
-  assert.match(narrow[0], /AUTO fake\/strong · esforço minimal/);
+  assert.match(narrow[0], /AUTO fake\/strong · effort high/);
   assert.ok(narrow.every((row) => row.length <= 40));
   assert.match(narrow[1], /feature\/footer/);
   await f.pi.setModel(models[0]);

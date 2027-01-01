@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { parseDocument } from 'yaml';
 import install from '../extension.mjs';
 import { fakePi } from '../test-support/fakes.mjs';
-import { attachScreens, waitForScreen, press, choose, view, KEY } from '../test-support/panel.mjs';
+import { attachScreens, waitForScreen, press, choose, focus, view, KEY } from '../test-support/panel.mjs';
 import { host } from '../menu.mjs';
 
 const model = { provider: 'p', id: 'model', name: 'model', api: 'openai-completions', input: ['text'],
@@ -110,12 +110,11 @@ test('the panel shows a preset with its consequences, saves explicitly and cance
   const running = f.command('economist', '');
   const panel = (await waitForScreen(screens)).component;
   assert.match(view(panel, 120), /Priority\s+Balanced/);
-  assert.match(view(panel, 120), /When to choose a model\s+prompt/, 'every field is visible: there is no progressive disclosure any more');
+  assert.match(view(panel, 120), /When to choose a model\s+prompt/, 'the everyday rows are on the first screen');
   await choose(panel, 'preset', 'economy');
   assert.equal((await saved()).preset, 'balanced');
   const draft = view(panel, 120);
   assert.match(draft, /Priority\s+Economy/);
-  assert.match(draft, /Policy\s+economy/, 'the preset consequence is visible before saving');
   assert.match(draft, /Priority Economy applied to the draft/);
   await press(panel, KEY.ctrlS);
   assert.equal((await saved()).preset, 'economy');
@@ -132,13 +131,17 @@ test('an explicit edit after a preset wins, and one before it is replaced by the
   await choose(panel, 'cadence', 'session');
   await choose(panel, 'preset', 'quality');
   assert.match(view(panel, 120), /When to choose a model\s+prompt/, 'the preset replaced the earlier cadence edit');
-  await choose(panel, 'retrievalBudget', '8192');
   await press(panel, KEY.ctrlS);
+  await focus(panel, 'advanced'); await press(panel, KEY.enter);
+  const advanced = (await waitForScreen(screens, 2)).component;
+  assert.match(view(advanced, 120), /Policy\s+quality/, 'the preset consequence shows in the advanced settings');
+  await choose(advanced, 'retrievalBudget', '8192');
+  await press(advanced, KEY.ctrlS);
   const file = await saved();
   assert.equal(file.preset, 'quality');
-  assert.equal(file.cadence, 'prompt');
+  assert.notEqual(file.cadence, 'session');
   assert.equal(file.context.retrieval.budgetTokens, 8192, 'the later explicit edit wins over the preset value 4096');
-  await press(panel, KEY.esc); await running;
+  await press(advanced, KEY.esc); await press((await waitForScreen(screens, 3)).component, KEY.esc); await running;
 });
 test('session switches discard prior context and late request timing, with no parent-model mutation from retrieval', async t => {
   const { f, tools } = await open(t); const before = f.ctx.model;

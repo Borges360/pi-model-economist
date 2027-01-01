@@ -34,13 +34,25 @@ A unidade é a ação `(model, effort)`. Cada ação aceita carrega quantidades 
 
 | Cadência | Comportamento |
 | --- | --- |
-| `session` | A primeira pergunta escolhe o par. Ele fica até `/model`, até um risco duro que o pino não cobria, ou até um checkpoint. Voltar para `economist/auto` escolhe de novo. |
-| `prompt` (padrão) | Cada pergunta do usuário reavalia. Continuações mantêm o par se ele continuar viável e não houver checkpoint. |
+| `session` | A primeira pergunta escolhe o par. Ele fica até `/model`, até um risco duro que o pino não cobria, ou até um checkpoint do pedido. Voltar para `economist/auto` escolhe de novo. |
+| `prompt` (padrão) | Cada pergunta do usuário reavalia, com preferência por ficar onde está (veja *Estabilidade*). Continuações mantêm o par enquanto ele for viável. |
 | `subagent` | A sessão principal reavalia como `prompt`. Quem cria um filho chama `economist_subagent_model({ task, envelope })`. Sem `envelope`, a decisão sai com `degraded-subagent-context`. |
+
+### O que conta como pedido
+
+O Pi entrega como `user` também mensagens de extensões, saída de `!comando` e resumos de compactação. `humanFilter` (`lib/conversation.mjs`) compara com as entradas da sessão e separa o que a pessoa escreveu; só isso define dificuldade e risco. Um pedido que se sustenta sozinho é lido sozinho. Uma continuação ("continue", "corrija isso", até duas palavras) é lida com os três pedidos anteriores (`isFollowUp`).
+
+O tamanho do contexto vem do uso medido pelo Pi. Sem ele, `messageTokens` estima: texto ÷ 4 e 1.600 tokens por imagem, nunca o tamanho do base64.
+
+### Estabilidade
+
+- **Dentro do pedido**, o modelo fica. Ele só muda se deixar de ser viável, se um gate verificado reprovar o trabalho, ou uma única vez após 3 falhas de ferramenta seguidas (`tool-failures`). Se não houver modelo mais forte, continua com o atual.
+- **Entre pedidos**, `promptHysteresis` mantém o modelo, salvo ganho acima de `routing.switch.minExpectedGainPct` (12%) do custo atual. Pedido mais difícil sobe na hora. Depois de uma troca, são precisos `minTurnsBetweenSwitches` (2) pedidos para trocar por economia. `quality`, preferência de papel e economia adaptativa ativa seguem regras próprias.
+- O rodapé mostra o par e o motivo (`why`); uma troca de modelo gera aviso.
 
 ### Checkpoints
 
-Antes de reaproveitar qualquer par, `route()` monta o `routingState` (`buildRoutingState`) e procura checkpoints (`checkpoints`). Um checkpoint força decisão completa:
+`route()` monta o `routingState` (`buildRoutingState`) e procura checkpoints (`checkpoints`). Eles valem para um pedido novo: bloqueiam o fast path e soltam o pino de sessão. Não mudam o modelo no meio de um pedido:
 
 | Checkpoint | Quando |
 | --- | --- |
@@ -48,7 +60,7 @@ Antes de reaproveitar qualquer par, `route()` monta o `routingState` (`buildRout
 | `tool_failure` | Última ferramenta falhou e não foi teste. |
 | `before_edit` | A tarefa vai editar e a última observação foi uma leitura bem-sucedida. |
 | `test_rejected` | Último teste falhou. |
-| `recovery` | A tentativa anterior terminou em `gate_rejected` ou `quality`. |
+| `recovery` | A tentativa anterior, neste mesmo retry, terminou em `gate_rejected` ou `quality`. |
 | `image` | A última mensagem do usuário trouxe imagem. |
 
 ### `validateFeasibility`
@@ -61,12 +73,16 @@ Todo par reaproveitado — continuação, pino de sessão, retry no mesmo par, m
 
 | Causa | O que acontece |
 | --- | --- |
+| `credit` (402, sem crédito ou cota) | Tira o provedor do pool por 6 horas e usa outro. |
+| `missing` (id inexistente) | Tira o modelo do pool por 24 horas e usa outro. |
 | `context` | Exclui o modelo que estourou e exige janela ≥ a dele. Se ninguém comporta, emite `model.context_overflow` com `suggestCompaction` e o erro sugere `/compact`. |
 | `policy` (401, 403, permissão, orçamento) | Não retenta. |
 | `capability` (tools, imagem, modalidade) | Força a capacidade e exclui o modelo. |
 | `server` (429, 503, overload) | Primeira vez: mesmo par. Depois: outro provedor no mesmo esforço (`provider-fallback`). |
 | `network` (timeout, stream) | Mesmo par, se viável. |
 | `quality` | Escada de qualidade: mais esforço no mesmo modelo; na segunda falha daquele modelo, o próximo tier. |
+
+O Pi não repete erro de cobrança. Por isso `message_end` também reconhece `credit`, `missing` e servidor local fora do ar (5 minutos) e avisa para reenviar. O estado fica em `provider-health.json`, ao lado da configuração global, e vale para todas as sessões. Uma resposta bem-sucedida ou `/economist providers reset` libera o provedor.
 
 Pares já tentados (`triedPairs`) saem com `retry-excluded`. O limite continua `maxRetries`.
 
@@ -88,7 +104,7 @@ A fronteira de privacidade é `dataPolicy`, uma por destino:
 
 | `classifier.imageDescriber.mode` | Efeito |
 | --- | --- |
-| `off` (padrão) | Sinal `image-uninspected`: dificuldade mínima `moderate`, risco semântico ativo, fast path bloqueado. |
+| `off` (padrão) | Só para imagem do pedido atual: sinal `image-uninspected`: dificuldade mínima `moderate`, risco semântico ativo, fast path bloqueado. |
 | `local` | Chama o descritor injetado. A legenda redigida entra em `assess` como fonte `caption`. |
 | `authorized-remote` | Só com `allowRemote` e `dataPolicy: allow`. Caso contrário, `image-describer-blocked`. |
 
@@ -119,6 +135,8 @@ A chave da família é `${kind}|risk:${impact}|tools:..|image:..`. O Beta própr
 | `jev`, `small-llm` | Todo pedido elegível, inclusive saudação e risco duro. |
 | `hybrid`, `learned` | Só quando `shouldClassify` diz que a informação vale o preço. |
 | `manual`, `off` | Nunca. |
+
+Sem `smallLlmCandidates`, `hybrid` usa o modelo pago mais barato do próprio pool, dentro de `maxCostUsdPerDecision`, e pula saudação e risco duro (`classifier-not-needed`), que um classificador só poderia subir. Com `executor.dataPolicy: deny`, não há classificador automático.
 
 `shouldClassify` (valor da informação) testa rótulos plausíveis (`labelAlternatives`). Se nenhum rótulo muda o modelo vencedor, pula com `classifier-skipped-no-voi`. Se algum muda, chama quando a margem de utilidade é menor que `minUtilityMargin` (0,05), a diferença de custo é material (`materialCostGap`, 25%), ou um rótulo cruza tier/capacidade. Também exige que a perda evitada pague preço + espera.
 
@@ -156,7 +174,7 @@ Mistura ponderada por precisão:
 | Beta próprio da ação na família (α 1, β 3, meia-vida 30 dias) | n |
 | Mesma ação em famílias com intenção em comum | 0,5 · n |
 | Vizinhos do embedder (cosseno ≥ 0,85, só com `learned.embeddings: on`) | 0,25 · n |
-| Prior do tier: 0,62 / 0,74 / 0,84 / 0,88 / 0,91, teto 0,97 | α + β |
+| Prior do tier: 0,62 / 0,74 / 0,84 / 0,88 / 0,91, teto 0,97. Em `thinking.mode: auto`, cada nível de esforço abaixo de `thinking.byDifficulty` multiplica a chance de falha por 1,15 (estimativa) | α + β |
 | Bradley-Terry (`learned.preference`, ≥ 20 pares) | pares |
 
 Só resultados verificados entram: `gate`, `test`, `typecheck`, `exit_code`, `ci`, `file_diff` e `judge` confiável (`verifiers.trustedJudges`). O que o modelo diz de si mesmo não entra. Esforço mais alto que também passou na mesma tarefa é marcado `dominated`.
@@ -166,7 +184,7 @@ Com `stats.applyCalibration` (desligado por padrão), `pSuccess` passa pelos bin
 ## Dinheiro, tokens e janela
 
 - **Tokens** por ação: p50/p95 medidos (≥ 5 chamadas) ou o prior `thinking.outputTokens`. Sem divisão de raciocínio no uso, todo output conta como visível (`reasoning-not-split`).
-- **Preço:** `cost.reasoning` quando publicado; senão o preço de output (`reasoning-price-shared`). Cache sem preço publicado vale zero (`cache-unpriced`). TTFT sem medição vale zero (`ttft-unpriced`). Nenhuma tarifa é inventada.
+- **Preço:** `cost.reasoning` quando publicado; senão o preço de output (`reasoning-price-shared`). Cache sem preço publicado vale zero (`cache-unpriced`). TTFT sem medição vale zero (`ttft-unpriced`). Nenhuma tarifa é inventada. Preço zero conta como desconhecido, exceto em servidor deste computador (loopback), onde é zero de fato; isso não o torna privado: `dataPolicy: deny` ainda exige `local: true`.
 - **Janela exigida:** entrada + p95 de raciocínio + p95 visível + 2048 se agêntica + margem 512. Contagem pelo tokenizer quando há; senão `/4` com `token-estimate-fallback`.
 - **Recuperação:** `expectedRetries = pFail / (1 − pFail)`. O custo de recuperação usa a próxima ação da escada (`recoverySource: next-action`).
 
@@ -179,13 +197,13 @@ Piso de qualidade por dificuldade: trivial 0,45, simple 0,55, moderate 0,70, com
 | `economy` | Menor `policyCostUsd` entre as ações com `pSuccess` ≥ piso. |
 | `quality` | Maior `pSuccess` ≥ piso. Custo só desempata. Teto opcional `objectives.quality.latencyCapMs`. |
 | `latency` | Menor p95 ≥ piso. |
-| `balanced` | q* = maior `pSuccess` viável. Entre as ações a até `successTie` (0,02) de q*, menor custo + p95 × `latencyValueUsdPerSecond` (0,01). `softBudgetUsd` e `targetLatencyMs` opcionais. |
+| `balanced` | Maior `successValueUsd` × `difficultyValue` × `pSuccess` − custo − p95 × `latencyValueUsdPerSecond` (0,01). `difficultyValue`: trivial 0,1, simple 0,25, moderate 0,5, complex 4, critical 8 (estimativa, configurável). `softBudgetUsd` e `targetLatencyMs` opcionais. |
 
 Relaxamento: primeiro a latência, depois o orçamento suave. O piso e o `safetyThreshold` nunca relaxam. O log grava `policyResult`: `selected`, `relaxed-latency`, `relaxed-budget` ou `quality-floor-unmet`.
 
 ## Fast path
 
-Liga quando não há risco duro, risco semântico, risco de contexto, imagem não inspecionada, falha recente de ferramenta, gate reprovado, checkpoint nem escalonamento. O conjunto rápido são as ações até o tier da mais barata, com `pSuccess` ≥ piso + `successMargin` (0,05). Se o classificador custou mais do que o fast path economiza, sai `fast-path-not-worth-classifier`. Falha verificada de gate na fase `fast` escala uma vez (`maxEscalations`).
+Liga quando não há risco duro, risco semântico, risco de contexto, imagem não inspecionada, falha recente de ferramenta, gate reprovado, checkpoint nem escalonamento. O conjunto rápido são as ações com `pSuccess` ≥ piso + `successMargin` (0,05), até o tier da mais barata entre elas. Em `economy` não há margem. Se o classificador custou mais do que o fast path economiza, sai `fast-path-not-worth-classifier`. Falha verificada de gate na fase `fast` escala uma vez (`maxEscalations`).
 
 ## Exploração
 
@@ -225,11 +243,13 @@ flowchart TD
   causa -->|network, ou server na 1ª vez| feasR["validateFeasibility do mesmo par"]
   feasR -->|viável| gruda["Mantém o par"]
   feasR -->|inviável| decisao
-  causa -->|server de novo, context, capability, quality| ajusta["Outro provedor, janela maior, capacidade forçada ou escada de qualidade"]
+  causa -->|credit, missing, server de novo, context, capability, quality| ajusta["Outro provedor, janela maior, capacidade forçada ou escada de qualidade"]
   ajusta --> decisao
 
-  motivo -->|continuation| temCp{"Checkpoint?"}
-  motivo -->|user com pino de sessão| temCp
+  motivo -->|continuation| escala{"Gate reprovado ou 3 falhas seguidas?"}
+  escala -->|sim| decisao
+  escala -->|não| feasS
+  motivo -->|user com pino de sessão| temCp{"Checkpoint?"}
   temCp -->|sim| decisao
   temCp -->|não| feasS["validateFeasibility do par anterior"]
   feasS -->|viável| gruda
@@ -246,7 +266,7 @@ flowchart TD
   pred2 --> politica{"policy com piso por dificuldade"}
 
   politica -->|economy| ordE["Menor custo com pSuccess ≥ piso"]
-  politica -->|balanced| ordB["q* ± 0,02, menor custo + espera p95"]
+  politica -->|balanced| ordB["Valor do acerto − custo − espera p95"]
   politica -->|quality| ordQ["Maior pSuccess ≥ piso"]
   politica -->|latency| ordL["Menor p95 com pSuccess ≥ piso"]
   ordE --> relax

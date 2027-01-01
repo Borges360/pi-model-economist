@@ -10,7 +10,7 @@ Routes each eligible Pi request to a model-and-effort pair that meets your capab
 | --- | --- |
 | Package | `pi-model-economist` · `2.0.0` · private, not published to npm |
 | Status | Development release. Routing and the panel are covered by unit tests and a real Pi loader smoke; savings have not been measured in real use. |
-| Compatibility | Node.js `>=22.19.0`; Pi `1.5.2`–`1.6.x` (peer range `>=1.5.2 <1.7.0`); loader and panel smoke verified with Pi `1.6.0`. |
+| Compatibility | Node.js `>=22.19.0`; Pi `1.5.2`–`1.12.x` (peer range `>=1.5.2 <1.13.0`); loader and panel smoke verified with Pi `1.6.0` and `1.12.0`. |
 
 ## English
 
@@ -61,7 +61,7 @@ The root command opens the settings panel:
 /economist
 ```
 
-The panel lists every setting with its current value: language, routing on/off, priority preset, control, context, retrieval budget, privacy, cadence, assessment, policy, effort, pool source, rollout, algorithm, learning and delegation. Opening it reads nothing from disk or network beyond the current configuration.
+The first screen has the everyday settings: language, routing on/off, where to save, priority preset, cadence, assessment, effort, pool source and what to do when a conversation gets long. *Advanced settings* holds policy, fixed effort, context details and privacy; learning options appear there once there are enough verified outcomes. Opening it reads nothing from disk or network beyond the current configuration.
 
 | Key | In the panel |
 | --- | --- |
@@ -71,14 +71,16 @@ The panel lists every setting with its current value: language, routing on/off, 
 | Esc | Leave a choice list without applying it; on a draft, warn first and discard on the second Esc; during a save or an operation, cancel it. |
 | Tab · / | Reach the Save/Help/Close bar · search rows. |
 
-Choosing a priority preset shows its consequences (policy, cadence, effort, context, rollout) in the draft before you save; an explicit edit made after the preset wins. The rows *Candidate pool*, *Session economics*, *Last decision*, *Simulate a request* and *Command-line reference* open their own screen; Esc returns to the panel. The pool and the simulation ask you to save the draft first, because they work on the saved settings; the read-only screens keep your draft.
+Choosing a priority preset shows its consequences in the draft before you save; an explicit edit made after the preset wins. The rows *Advanced settings*, *Candidate pool*, *Session economics*, *Last decision*, *Simulate a request* and *Command-line reference* open their own screen; Esc returns to the panel. Advanced settings, the pool and the simulation ask you to save the draft first, because they work on the saved settings; the read-only screens keep your draft.
 
 | Command | Purpose |
 | --- | --- |
 | `/economist setup` | Propose a candidate pool from the current scoped/authenticated model metadata and ask before setup writes. |
 | `/economist on` / `/economist off` | Enable or disable automatic routing. |
 | `/economist preset economy\|balanced\|quality\|adaptive\|custom` | Choose an optimization preset. |
-| `/economist control automatic\|ask\|advisory` | Choose the automation control level. |
+| `/economist control automatic\|ask\|advisory` | When a conversation gets long: compact, ask or only warn. |
+| `/economist providers [reset]` | Show providers taken out of use after a billing or connection error, or put them back. |
+| `/economist context-limit <tokens>` | Context size that triggers the cost warning; `0` turns it off. |
 | `/economist rollout observe\|shadow\|canary-5\|canary-25\|active` | Set the context-optimization rollout stage. |
 | `/economist cadence` | Choose `session`, `prompt` or `subagent` re-evaluation. |
 | `/economist mode` | Choose `off`, `manual`, `rules`, `jev`, `small-llm`, `hybrid` or `learned` assessment. |
@@ -104,7 +106,7 @@ The primary intent maps `design`, `search`, `read` and `explain` to Planner; `te
 
 ### Configuration and state
 
-The extension reads and writes only its `modelEconomist` configuration section. A trusted project can use `.pi/pi-suite.yaml`; the global file is `${PI_SUITE_HOME:-~/.pi/agent/pi-suite}/config.yaml`. Defaults are overridden by global values, then project values, then a locked global policy. A configuration example is in [examples/pi-suite.yaml](examples/pi-suite.yaml).
+The extension reads and writes only its `modelEconomist` configuration section. A trusted project can use `.pi/pi-suite.yaml`; the global file is `${PI_SUITE_HOME:-~/.pi/agent/pi-suite}/config.yaml`. Defaults are overridden by global values, then project values, then a locked global policy. Changes are saved where the settings already live: in the project when it has its own, otherwise in the global file when it exists. The *Save to* row or `--global` chooses another place. Only what differs is written. A configuration example is in [examples/pi-suite.yaml](examples/pi-suite.yaml).
 
 Decision history and measured inputs use local JSON/JSONL storage scoped by the canonical Git root. There is no database. The `yaml` dependency parses configuration.
 
@@ -112,7 +114,7 @@ Themes: on load, the extension copies the color themes of its terminal adapter t
 
 ### Language
 
-The panel is localized in English and Brazilian Portuguese, including its keys, hints and messages. English is the default and the fallback for a missing or invalid project locale. The locale is read and saved only as `modelEconomist.locale` in the current trusted project's `.pi/pi-suite.yaml`; it is never inherited from global configuration, so it does not leak between projects or sessions.
+The panel is localized in English and Brazilian Portuguese, including its keys, hints and messages. English is the default and the fallback for a missing or invalid project locale. The footer and notices follow it. The locale is read and saved only as `modelEconomist.locale` in the current trusted project's `.pi/pi-suite.yaml`; it is never inherited from global configuration, so it does not leak between projects or sessions.
 
 Changing the language previews the panel immediately and stays a draft until Ctrl+S; Esc warns before discarding it, and a failed save keeps the draft open. In an untrusted project the language row is shown as locked and nothing is written.
 
@@ -124,6 +126,8 @@ Changing the language previews the panel immediately and stays a draft until Ctr
 
 - Use `/economist explain` to inspect the last decision and its available evidence.
 - Use `/economist candidates list` to check the configured pool and scope.
+- The model stays during a request and changes between requests only for harder work or a clear gain; the footer shows the reason and a change is announced.
+- A provider without credit, a local server that is down or an unknown model id leaves the pool for a while, in every session. After fixing it, run `/economist providers reset`.
 - Missing model capability, authentication, health, context, price or budget can make an action infeasible. Follow the recovery command in the error instead of relaxing safety limits.
 - `pSuccess` uses verified outcomes and priors. `pSafe` stays unknown until the required risk samples exist. Estimated cost is not an invoice or a savings measurement.
 - The real Pi loader and panel smoke (`npm run test:host`) renders the panel at 40/80/120 columns with synthetic model metadata. Provider integrations, a physical terminal (resizing, fonts) and human review need separate validation.
@@ -210,7 +214,9 @@ Escolher um preset de prioridade mostra as consequências (política, cadência,
 | `/economist setup` | Propõe candidatos a partir dos metadados de modelos atuais e pede confirmação antes de gravar. |
 | `/economist on` / `/economist off` | Ativa ou desativa o roteamento automático. |
 | `/economist preset economy\|balanced\|quality\|adaptive\|custom` | Escolhe um preset de otimização. |
-| `/economist control automatic\|ask\|advisory` | Escolhe o nível de controle da automação. |
+| `/economist control automatic\|ask\|advisory` | Quando a conversa fica longa: compactar, perguntar ou só avisar. |
+| `/economist providers [reset]` | Mostra provedores fora de uso após erro de cobrança ou conexão, ou os libera. |
+| `/economist context-limit <tokens>` | Tamanho de contexto que dispara o aviso de custo; `0` desliga. |
 | `/economist rollout observe\|shadow\|canary-5\|canary-25\|active` | Define o estágio de rollout da otimização de contexto. |
 | `/economist cadence` | Escolhe reavaliação por `session`, `prompt` ou `subagent`. |
 | `/economist mode` | Escolhe avaliação `off`, `manual`, `rules`, `jev`, `small-llm`, `hybrid` ou `learned`. |
@@ -236,7 +242,7 @@ A intenção principal mapeia `design`, `search`, `read` e `explain` para Planej
 
 ### Configuração e estado
 
-A extensão lê e grava somente a seção `modelEconomist`. Um projeto confiável pode usar `.pi/pi-suite.yaml`; o arquivo global fica em `${PI_SUITE_HOME:-~/.pi/agent/pi-suite}/config.yaml`. Os defaults são sobrepostos pelos valores globais, depois pelos do projeto e, por último, por uma política global bloqueada. Há um exemplo de configuração em [examples/pi-suite.yaml](examples/pi-suite.yaml).
+A extensão lê e grava somente a seção `modelEconomist`. Um projeto confiável pode usar `.pi/pi-suite.yaml`; o arquivo global fica em `${PI_SUITE_HOME:-~/.pi/agent/pi-suite}/config.yaml`. Os defaults são sobrepostos pelos valores globais, depois pelos do projeto e, por último, por uma política global bloqueada. As mudanças são salvas onde a configuração já está: no projeto, se ele tiver a sua; senão, no arquivo global, se existir. A linha *Salvar em* ou `--global` escolhe outro lugar. Só o que difere é gravado. Há um exemplo de configuração em [examples/pi-suite.yaml](examples/pi-suite.yaml).
 
 Histórico de decisões e entradas medidas ficam em JSON/JSONL local, isolado pela raiz Git canônica. Não há banco de dados. A dependência `yaml` lê a configuração.
 
@@ -244,7 +250,7 @@ Temas: ao carregar, a extensão copia os temas de cores do seu adaptador de term
 
 ### Idioma
 
-O painel tem textos em inglês e português brasileiro, inclusive teclas, dicas e mensagens. Inglês é o padrão e o fallback para idioma de projeto ausente ou inválido. O idioma é lido e salvo somente como `modelEconomist.locale` no `.pi/pi-suite.yaml` do projeto confiável atual; ele nunca vem da configuração global, por isso não vaza entre projetos ou sessões.
+O painel tem textos em inglês e português brasileiro, inclusive teclas, dicas e mensagens. Inglês é o padrão e o fallback para idioma de projeto ausente ou inválido. O rodapé e os avisos seguem o mesmo idioma. O idioma é lido e salvo somente como `modelEconomist.locale` no `.pi/pi-suite.yaml` do projeto confiável atual; ele nunca vem da configuração global, por isso não vaza entre projetos ou sessões.
 
 A troca de idioma pré-visualiza o painel imediatamente e fica em rascunho até Ctrl+S; Esc avisa antes de descartá-lo, e uma falha ao salvar mantém o rascunho aberto. Em um projeto não confiável, a linha de idioma aparece bloqueada e nada é gravado.
 
@@ -256,6 +262,8 @@ A troca de idioma pré-visualiza o painel imediatamente e fica em rascunho até 
 
 - Use `/economist explain` para examinar a última decisão e as evidências disponíveis.
 - Use `/economist candidates list` para conferir o pool e o escopo.
+- O modelo fica durante o pedido e só muda entre pedidos por trabalho mais difícil ou ganho claro; o rodapé mostra o motivo, e a troca é avisada.
+- Provedor sem crédito, servidor local fora do ar ou id de modelo inexistente sai do pool por um tempo, em todas as sessões. Depois de corrigir, rode `/economist providers reset`.
 - Falta de capacidade, autenticação, saúde, janela de contexto, preço ou orçamento pode tornar uma ação inviável. Siga a recuperação indicada no erro em vez de relaxar limites de segurança.
 - `pSuccess` usa resultados verificados e priors. `pSafe` permanece desconhecido até existir a amostra de risco exigida. Custo estimado não é fatura nem medição de economia.
 - O smoke do carregador e do painel reais (`npm run test:host`) renderiza o painel em 40/80/120 colunas, com metadados sintéticos. Provedores reais, um terminal físico (redimensionamento, fontes) e a revisão humana exigem validação própria.

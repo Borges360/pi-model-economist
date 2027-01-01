@@ -6,14 +6,14 @@ modelEconomist:
   version: 2
   configVersion: 2
   preset: balanced
-  control: advisory # automatic | ask | advisory
+  control: advisory # conversa longa: automatic compacta | ask pergunta | advisory só avisa
   rollout:
     stage: observe # shadow | canary-5 | canary-25 | active; Adaptive requires paired evidence
   context:
     enabled: true
     externalizeAboveTokens: 2048
     retrieval: { enabled: true, budgetTokens: 2048, embeddings: false }
-    compaction: { enabled: true, threshold: 0.72, minFidelity: 0.95 }
+    compaction: { enabled: true, threshold: 0.72, minFidelity: 0.95, costLimitTokens: 180000 } # 0 desliga o aviso de custo
   cache: { enabled: true }
   routing:
     switch: { minExpectedGainPct: 12, minTurnsBetweenSwitches: 2 }
@@ -26,7 +26,7 @@ modelEconomist:
   # subagent — reavalia cada pergunta e avalia cada subagente ao iniciar
   cadence: prompt
   # economy: menor custo com pSuccess ≥ piso · quality: maior pSuccess
-  # latency: menor p95 com pSuccess ≥ piso · balanced: q* ± successTie, menor custo + espera
+  # latency: menor p95 com pSuccess ≥ piso · balanced: valor do acerto − custo − espera
   policy: balanced
   candidates:
     - id: provider/small-model
@@ -45,7 +45,8 @@ modelEconomist:
     successValueUsd: 1
     safetyThreshold: 0.9
     qualityFloor: { trivial: 0.45, simple: 0.55, moderate: 0.7, complex: 0.8, critical: 0.88 }
-    balanced: { successTie: 0.02, softBudgetUsd: null, targetLatencyMs: null }
+    difficultyValue: { trivial: 0.1, simple: 0.25, moderate: 0.5, complex: 4, critical: 8 } # × successValueUsd; estimativa
+    balanced: { softBudgetUsd: null, targetLatencyMs: null }
     quality: { latencyCapMs: null }
   # Beta hierárquico só sobre resultados verificados (gate, test, typecheck, exit_code, ci, file_diff, judge confiável).
   stats: { alpha: 1, beta: 3, halfLifeDays: 30, minSafeSamples: 20, applyCalibration: false }

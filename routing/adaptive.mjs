@@ -20,6 +20,25 @@ export function switchDecision(actions, selected, { currentId, turnsSinceSwitch 
     confidence: current.cacheForecast?.prediction?.confidence ?? 'unknown' };
 }
 
+/**
+ * Between two requests of the same conversation, stay on the current model unless the
+ * change is clearly worth it. Harder work may always move up; a cheaper model has to
+ * win by a margin and not right after another change. `goodEnough` says the selected one
+ * already clears the quality floor with room, so only the money is compared.
+ */
+export function promptHysteresis(actions, selected, { currentModelId = null, promptsSinceSwitch = null, harder = false, goodEnough = false, utilityOf, config = {} } = {}) {
+  if (!currentModelId || selected.modelId === currentModelId) return { selected, reason: null };
+  const current = actions
+    .filter(a => a.modelId === currentModelId && finite(utilityOf(a)))
+    .sort((a, b) => utilityOf(b) - utilityOf(a))[0];
+  if (!current) return { selected, reason: 'current-infeasible' };
+  if (harder && selected.pSuccess > current.pSuccess) return { selected, reason: 'harder-request' };
+  const gainUsd = goodEnough ? current.policyCostUsd - selected.policyCostUsd : utilityOf(selected) - utilityOf(current);
+  const margin = (current.policyCostUsd ?? 0) * (config.minExpectedGainPct ?? 12) / 100;
+  const recent = promptsSinceSwitch !== null && promptsSinceSwitch < (config.minTurnsBetweenSwitches ?? 2);
+  return recent || !(gainUsd > margin) ? { selected: current, reason: 'kept-model', gainUsd } : { selected, reason: 'clear-gain', gainUsd };
+}
+
 export function contextualBandit(actions, greedy, outcomes = [], { family, kappa = 0.15, minSamples = 30, hardRisk = false, maxPremium = 0.1, failureCostUsd = 1 } = {}) {
   const feasible = actions.filter(a => a.pSuccess >= greedy.qualityFloor && (a.pSafe == null || a.pSafe >= (greedy.safetyThreshold ?? 0.9)));
   const pool = feasible.length ? feasible : [greedy];

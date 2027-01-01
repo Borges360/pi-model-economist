@@ -8,6 +8,7 @@ import { CacheLedger, structuralKey, toolsHash, normalizeCacheUsage } from '../e
 import { SubagentCoordinator, topologyPlan } from '../topology/delegate.mjs';
 import { assess } from '../routing.mjs';
 import { rolloutAllowed, rollbackReasons } from '../routing/adaptive.mjs';
+import { messageTokens, servedFree } from '../lib/conversation.mjs';
 import { economicsEvent } from '../observability/events.mjs';
 import { hash, scopeOf, timed, uid } from '../lib/core.mjs';
 import { prepareOutcomes } from '../decision.mjs';
@@ -50,7 +51,7 @@ export class ContextEconomics {
     this.pendingCompaction = null;
     this.contextMessages = []; this.route = null;
     this.factCache = new Map();
-    this.contextTokenEstimate = null;
+    this.contextTokenEstimate = null; this.costStep = 0;
     this.observer.operations = this.operations.rows.filter(r => r.sessionId === scopeOf(ctx).sessionId);
   }
   get conf() { return this.rt.config.modelEconomist; }
@@ -94,7 +95,7 @@ export class ContextEconomics {
     const model = ctx.model?.provider === 'economist' ? this.lastPhysical : ctx.model;
     if (!model) return null;
     const spec = this.conf.candidates.find(c => (typeof c === 'string' ? c : c.id) === `${model.provider}/${model.id}`);
-    return { ...model, ...(typeof spec === 'object' ? { local: spec.local === true } : {}) };
+    return { ...model, ...(typeof spec === 'object' ? { local: spec.local === true } : {}), free: servedFree(model, spec) };
   }
   economicState(ctx) {
     const model = this.modelFor(ctx), scopeKey = model ? this.scopeFor(model) : null;
@@ -188,7 +189,7 @@ export class ContextEconomics {
     if (!this.enabled || this.conf.context.enabled === false) return;
     const active = await this.active(ctx), messages = [];
     this.contextMessages = event.messages ?? [];
-    if (this.observer.context.tokens == null) this.observer.context = { tokens: tokens(JSON.stringify(this.contextMessages)),
+    if (this.observer.context.tokens == null) this.observer.context = { tokens: messageTokens(this.contextMessages),
       window: this.modelFor(ctx)?.contextWindow ?? null, provenance: 'estimated', source: 'chars-per-token' };
     ctx.signal?.throwIfAborted();
     for (const message of event.messages ?? []) {
@@ -247,7 +248,7 @@ export class ContextEconomics {
     const report = this.observer.report(this.outcomes);
     this.plan = planContext({ context: { ...this.observer.context, unusedRatio: report.pollution }, refs, retrieval, economics,
       task: this.topologyFeatures ?? {}, turnsSinceCompact: this.turn - this.lastCompactTurn }, this.conf, this.capabilities.capabilities);
-    this.contextTokenEstimate = tokens(JSON.stringify(messages));
+    this.contextTokenEstimate = messageTokens(messages);
     this.plan.envelopeTokens = this.contextTokenEstimate;
     return active ? { messages } : undefined;
   }
@@ -344,7 +345,7 @@ export class ContextEconomics {
     return { compaction: prepared.compaction };
   }
   async compacted(event) {
-    this.compacting = false;
+    this.compacting = false; this.costStep = 0;
     if (this.pendingCompaction && event.fromExtension && event.compactionEntry?.details?.economistVersion === 2) {
       this.checkpoint = this.pendingCompaction.checkpoint;
       await this.artifacts.pin(this.checkpoint.retrieval_handles);
@@ -371,17 +372,45 @@ export class ContextEconomics {
     this.pendingCompaction = null; this.generation++; this.ledger.invalidate(); this.lastCompactTurn = this.turn;
     await this.emit('cache.invalidated', { reason: 'compaction', count: this.generation });
   }
+  /**
+   * A long conversation is paid again on every call, whoever chose the model, so this
+   * does not depend on routing being on. One notice per step of half the limit.
+   * Returns true when it started a compaction.
+   */
+  async guardContextCost(ctx) {
+    const { context, control } = this.conf, limit = context.compaction.costLimitTokens;
+    if (!(limit > 0) || context.enabled === false || context.compaction.enabled === false) return false;
+    const used = ctx.getContextUsage?.()?.tokens;
+    if (!(used >= limit)) { if (used > 0) this.costStep = 0; return false; }
+    const step = 1 + Math.floor((used - limit) / (limit / 2));
+    if (this.compacting || step <= (this.costStep ?? 0)) return false;
+    this.costStep = step;
+    const say = this.say, size = `${Math.round(used / 1000)}k`;
+    const lastCall = (ctx.sessionManager?.getBranch?.() ?? []).findLast(e => e.type === 'message' && e.message?.role === 'assistant')?.message?.usage?.cost?.total;
+    const cost = lastCall > 0 ? say('notice.contextCost.last', { usd: lastCall.toFixed(2) }) : '';
+    const notice = say('notice.contextCost', { tokens: size, cost });
+    const compact = typeof ctx.compact === 'function' && (control === 'automatic' ||
+      control === 'ask' && ctx.hasUI && await ctx.ui.confirm(say('confirm.contextCompact'), notice));
+    if (!compact) { if (control !== 'ask') ctx.ui?.notify?.(notice, 'warning'); return false; }
+    if (control === 'automatic') ctx.ui?.notify?.(say('notice.contextCompacting', { tokens: size }), 'info');
+    this.startCompaction(ctx);
+    return true;
+  }
+  startCompaction(ctx) {
+    this.compacting = true;
+    const lifetime = this.lifetime;
+    const finish = () => { if (this.lifetime === lifetime && !lifetime.signal.aborted) this.compacting = false; };
+    ctx.compact({ onError: finish, onComplete: finish });
+  }
   async settle(event, ctx) {
     this.capabilities.observed('agent_before_settle');
+    if (event.outcome === 'completed' && await this.guardContextCost(ctx)) return;
     if (event.outcome !== 'completed' || !this.enabled || this.conf.context.enabled === false) return;
     await this.consolidate(event.context?.contextMessages ?? [], ctx.signal);
     if (!this.compacting && this.plan?.compact.compact && this.turn - this.lastCompactTurn >= this.conf.context.compaction.minTurns &&
         await this.active(ctx) && typeof ctx.compact === 'function') {
       // Ask occurs in session_before_compact, after the host has prepared a safe cut.
-      this.compacting = true;
-      const lifetime = this.lifetime;
-      const finish = () => { if (this.lifetime === lifetime && !lifetime.signal.aborted) this.compacting = false; };
-      ctx.compact({ onError: finish, onComplete: finish });
+      this.startCompaction(ctx);
     }
   }
   async checkRollback(outcomes) {
