@@ -1,4 +1,4 @@
-// Vendored from @inteiro/terminal 2.0.1 (packages/terminal/src/pi.ts). Do not edit; see VENDOR.json.
+// Vendored from @inteiro/terminal 3.1.0 (packages/terminal/src/pi.ts). Do not edit; see VENDOR.json.
 import { Input, matchesKey, truncateToWidth, visibleWidth, } from "@earendil-works/pi-tui";
 import { keyAction, keyLabel, resolveBindingsLenient, standardKeyHints, } from "./keyboard.js";
 import { PanelController, } from "./controller.js";
