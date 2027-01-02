@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Mudanças técnicas
+
+- Cópia do adaptador de terminal atualizada para a 3.1.0; o código usado é o mesmo, com o número novo.
+
 ## 2.2.0 — 2027-01-01
 
 ### Mudanças de negócio

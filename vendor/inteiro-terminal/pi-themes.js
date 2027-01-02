@@ -1,7 +1,7 @@
-// Vendored from @inteiro/terminal 2.0.1 (packages/terminal/src/pi-themes.ts). Do not edit; see VENDOR.json.
+// Vendored from @inteiro/terminal 3.1.0 (packages/terminal/src/pi-themes.ts). Do not edit; see VENDOR.json.
 // Gerado por scripts/generate-pi-theme.mjs a partir dos tokens. Não edite.
 // Instalado pelas extensões com registerInteiroPiThemes (pi-theme-install.ts).
-export const PI_THEMES_VERSION = "2.0.1";
+export const PI_THEMES_VERSION = "3.1.0";
 export const PI_THEMES = [
     {
         "$schema": "https://pi.dev/schemas/theme.schema.json",

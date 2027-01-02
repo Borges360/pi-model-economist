@@ -1,4 +1,4 @@
-// Vendored from @inteiro/terminal 2.0.1 (packages/terminal/src/text.ts). Do not edit; see VENDOR.json.
+// Vendored from @inteiro/terminal 3.1.0 (packages/terminal/src/text.ts). Do not edit; see VENDOR.json.
 /** Strip OSC/DCS/APC/CSI (7/8 bit), then all controls. External text is never ANSI. */
 export function safeText(value) {
     return String(value ?? "")

@@ -1,4 +1,4 @@
-// Vendored from @inteiro/terminal 2.0.1 (packages/terminal/src/workspace.ts). Do not edit; see VENDOR.json.
+// Vendored from @inteiro/terminal 3.1.0 (packages/terminal/src/workspace.ts). Do not edit; see VENDOR.json.
 import { Navigation } from "./navigation.js";
 import { normalizeLocale, resolveMessages, } from "./i18n.js";
 import { DataTable, DetailView, LogModel, LogView, ResultList, TableModel, TerminalPanel, ActionBar, } from "./components.js";
